@@ -1,0 +1,135 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* defaults = Darcula; themeManager overwrites these at runtime (space separated RGB so Tailwind alpha works) */
+:root {
+  --jb-bg: 30 31 34; --jb-sidebar: 43 45 48; --jb-panel: 37 39 42; --jb-bar: 38 40 43;
+  --jb-border: 57 59 64; --jb-borderLight: 78 81 87; --jb-hover: 53 55 60; --jb-active: 46 67 110;
+  --jb-activeBorder: 53 116 240; --jb-blue: 53 116 240; --jb-green: 89 168 105; --jb-amber: 224 159 62;
+  --jb-red: 219 88 96; --jb-purple: 179 136 255; --jb-cyan: 41 182 246; --jb-text: 223 225 229;
+  --jb-textMuted: 134 138 145; --jb-textDim: 111 115 122; --jb-gutter: 30 31 34; --jb-gutterText: 111 115 122;
+  --jb-menu: 43 45 48; --jb-selection: 46 67 110; --jb-strong: 255 255 255;
+  --jb-vcsModified: 104 151 187; --jb-vcsAdded: 89 168 105; --jb-vcsUntracked: 199 84 80;
+  --jb-vcsIgnored: 132 83 45; --jb-vcsNew: 115 201 145; --jb-vcsDeleted: 229 83 75;
+  --jb-titlebar: 30 31 34; --jb-titlebarText: 223 225 229; --jb-titlebarBorder: 57 59 64;
+  --jb-statusbar: 30 31 34; --jb-statusbarText: 111 115 122; --jb-statusbarBorder: 57 59 64;
+  --jb-tabActive: 30 31 34; --jb-tabInactive: 43 45 48; --jb-tabActiveText: 255 255 255;
+  --jb-tabInactiveText: 134 138 145; --jb-tabActiveBorder: 53 116 240;
+  --jb-input: 30 31 34; --jb-inputText: 223 225 229; --jb-inputBorder: 57 59 64; --jb-inputPlaceholder: 111 115 122;
+  --jb-badge: 53 116 240; --jb-badgeText: 255 255 255;
+  --jb-scrollbar: 57 59 64; --jb-scrollbarHover: 78 81 87; --jb-scrollbarActive: 111 115 122;
+}
+
+@layer base {
+  body {
+    background-color: rgb(var(--jb-bg));
+    color: rgb(var(--jb-text));
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgb(var(--jb-scrollbar)); border-radius: 5px; border: 2px solid rgb(var(--jb-bg)); }
+  ::-webkit-scrollbar-thumb:hover { background: rgb(var(--jb-scrollbarHover)); }
+  ::-webkit-scrollbar-thumb:active { background: rgb(var(--jb-scrollbarActive)); }
+}
+
+/* Inputs: every field that uses the dark "bg-jb-bg" look follows the theme's input.* colours.
+   Focus colours (focus:border-jb-blue) still win because the :focus utility has higher specificity. */
+input.bg-jb-bg, textarea.bg-jb-bg, select.bg-jb-bg {
+  background-color: rgb(var(--jb-input));
+  border-color: rgb(var(--jb-inputBorder));
+  color: rgb(var(--jb-inputText));
+}
+input.bg-jb-bg::placeholder, textarea.bg-jb-bg::placeholder { color: rgb(var(--jb-inputPlaceholder)); }
+
+/* "text-white" follows the theme; on solid accent buttons it must stay white */
+[data-theme-type='light'] .text-white:is([class~='bg-jb-blue'], [class~='bg-red-600'], [class~='bg-red-700'], [class~='bg-emerald-500']) { color: #fff; }
+
+/* debugger */
+.jb-breakpoint-glyph { background: rgb(var(--jb-red)); border-radius: 50%; width: 10px !important; height: 10px !important; margin: 5px 0 0 5px; }
+.jb-breakpoint-cond { background: rgb(var(--jb-amber)) !important; }
+.jb-breakpoint-log { background: rgb(var(--jb-purple)) !important; }
+.jb-debug-line { background: rgb(var(--jb-blue) / 0.28); }
+.jb-debug-arrow::before { content: '▶'; color: rgb(var(--jb-green)); font-size: 11px; margin-left: 4px; }
+
+/* Hide scrollbar for tabs row */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* JetBrains VCS Gutter Change Bars (theme tokens, so light themes get readable colours too) */
+.jb-gutter-added { border-left: 3px solid rgb(var(--jb-vcsAdded)) !important; margin-left: 2px !important; }
+.jb-gutter-modified { border-left: 3px solid rgb(var(--jb-blue)) !important; margin-left: 2px !important; }
+.jb-gutter-deleted { border-left: 3px solid rgb(var(--jb-vcsDeleted)) !important; margin-left: 2px !important; }
+
+/* Currently focused difference in the Diff Viewer (F7 / Shift+F7 navigation) */
+.jb-diff-current-change {
+  background-color: rgb(var(--jb-blue) / 0.18) !important;
+  box-shadow: inset 3px 0 0 rgb(var(--jb-blue));
+}
+
+/* JetBrains style breadcrumbs bar above the editor */
+.monaco-editor .breadcrumbs { background-color: rgb(var(--jb-bg)) !important; border-bottom: 1px solid rgb(var(--jb-border)); }
+.monaco-editor .breadcrumbs .monaco-breadcrumb-item { color: rgb(var(--jb-textMuted)); font-size: 11px; }
+.monaco-editor .breadcrumbs .monaco-breadcrumb-item:hover { color: rgb(var(--jb-strong)); }
+
+/* Components still use literal Darcula hexes (bg-[#26282b] ...): map them to the active theme in one place */
+.bg-\[\#26282b\], .bg-\[\#2d2f34\], .bg-\[\#232529\] { background-color: rgb(var(--jb-bar)) !important; }
+.bg-\[\#2b2d30\], .bg-\[\#25272a\], .bg-\[\#222427\] { background-color: rgb(var(--jb-menu)) !important; }
+.bg-\[\#1e1f22\] { background-color: rgb(var(--jb-bg)) !important; }
+.bg-\[\#2E436E\], .bg-\[\#26344E\] { background-color: rgb(var(--jb-active)) !important; }
+.hover\:bg-\[\#323438\]:hover { background-color: rgb(var(--jb-hover)) !important; }
+.hover\:bg-\[\#2E436E\]:hover { background-color: rgb(var(--jb-active)) !important; }
+.border-\[\#43454b\], .border-\[\#4b4e54\] { border-color: rgb(var(--jb-borderLight)) !important; }
+.border-\[\#3574F0\] { border-color: rgb(var(--jb-activeBorder)) !important; }
+
+/* GitLens inline blame ghost text */
+.jetide-gitlens-inline-blame {
+  /* injected text MUST keep the editor's font metrics, otherwise Monaco's monospace
+     assumption breaks (caret drifts, letters get gaps) */
+  color: rgb(var(--jb-textDim)) !important;
+  font-style: italic !important;
+  opacity: 0.65 !important;
+  user-select: none !important;
+  pointer-events: none !important;
+}
+
+/* Ctrl+Hover clickable link styling (JetBrains style) */
+.jetide-ctrl-clickable-link {
+  text-decoration: underline !important;
+  color: rgb(var(--jb-blue)) !important;
+  cursor: pointer !important;
+}
+
+.monaco-editor.jetide-ctrl-pointer,
+.monaco-editor.jetide-ctrl-pointer .monaco-editor-background,
+.monaco-editor.jetide-ctrl-pointer .view-lines,
+.monaco-editor.jetide-ctrl-pointer .view-line {
+  cursor: pointer !important;
+}
+
+/* Find in Files match highlight: inherits the syntax colour of the token underneath */
+.fif-mark { background: rgb(var(--jb-blue) / 0.42); border-radius: 2px; color: inherit; }
+.fif-mark-box { background: rgb(var(--jb-blue) / 0.30); outline: 1px solid rgb(var(--jb-blue)); border-radius: 2px; color: inherit; }
+
+/* Electron custom titlebar window dragging */
+.app-region-drag {
+  -webkit-app-region: drag;
+}
+.app-region-no-drag,
+header button,
+header input,
+header select,
+header a {
+  -webkit-app-region: no-drag;
+}
