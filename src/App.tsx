@@ -398,3 +398,326 @@ const IDEShell: React.FC = () => {
         if (sel) setFindInFilesQuery(sel);
         setFindInFilesScope(null);
         setFindInFilesMode('find');
+        setFindInFilesOpen(true);
+        return;
+      }
+
+      // Ctrl+Shift+R (Replace in Files)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyR') {
+        e.preventDefault();
+        const sel = getActiveSelection();
+        if (sel) setFindInFilesQuery(sel);
+        setFindInFilesScope(null);
+        setFindInFilesMode('replace');
+        setFindInFilesOpen(true);
+        return;
+      }
+
+      // Ctrl+F4 (Close active tab)
+      if ((e.ctrlKey || e.metaKey) && e.code === 'F4' && activeTabId) {
+        e.preventDefault();
+        closeTab(activeTabId);
+        return;
+      }
+
+      // Ctrl+Shift+N (Go to file)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyN') {
+        e.preventDefault();
+        setSearchEverywhereOpen(true);
+        return;
+      }
+
+      // Ctrl+F2: stop the debug session if there is one, otherwise the run process
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'F2') {
+        e.preventDefault();
+        if (debugStore.get().status !== 'idle') debugClient.command('stop'); else void stopRun();
+        return;
+      }
+
+      // Debugger: F9 resume, F8 step over, F7 step into, Shift+F8 step out, Shift+F9 debug current file
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const debugging = debugStore.get().status !== 'idle';
+        const cmd =
+          e.code === 'F9' && !e.shiftKey ? 'continue' :
+          e.code === 'F8' && !e.shiftKey ? 'next' :
+          e.code === 'F7' && !e.shiftKey ? 'stepIn' :
+          e.code === 'F8' && e.shiftKey ? 'stepOut' : null;
+        if (cmd && debugging) { e.preventDefault(); debugClient.command(cmd as any); return; }
+        if (e.code === 'F9' && e.shiftKey) {
+          e.preventDefault();
+          if (activeTab && !debugging) void flushAutoSaves().then(() => debugClient.start(activeTab.path, workspacePath));
+          return;
+        }
+      }
+
+      // Shift+F10 (Run)
+      if (e.shiftKey && e.code === 'F10') {
+        e.preventDefault();
+        executeRun();
+        return;
+      }
+
+      // Alt+1 (Toggle Project)
+      if (e.altKey && e.code === 'Digit1') {
+        e.preventDefault();
+        setActiveToolWindow(activeToolWindow === 'project' ? 'none' : 'project');
+        return;
+      }
+
+      // Alt+0 (Toggle Commit)
+      if (e.altKey && e.code === 'Digit0') {
+        e.preventDefault();
+        setActiveToolWindow(activeToolWindow === 'commit' ? 'none' : 'commit');
+        return;
+      }
+
+      // Alt+7 (Structure) / Alt+2 (Bookmarks)
+      if (e.altKey && (e.code === 'Digit7' || e.code === 'Digit2')) {
+        e.preventDefault();
+        const tw = e.code === 'Digit7' ? 'structure' : 'bookmarks';
+        setActiveToolWindow(activeToolWindow === tw ? 'none' : tw);
+        return;
+      }
+
+      // Alt+6 (Problems)
+      if (e.altKey && e.code === 'Digit6') {
+        e.preventDefault();
+        if (bottomWindowOpen && activeBottomTab === 'problems') {
+          setBottomWindowOpen(false);
+        } else {
+          setActiveBottomTab('problems');
+          setBottomWindowOpen(true);
+        }
+        return;
+      }
+
+      // Alt+F12 (Toggle Terminal)
+      if (e.altKey && e.code === 'F12') {
+        e.preventDefault();
+        if (bottomWindowOpen && activeBottomTab === 'terminal') {
+          setBottomWindowOpen(false);
+        } else {
+          setActiveBottomTab('terminal');
+          setBottomWindowOpen(true);
+        }
+        return;
+      }
+
+      // Alt+4 (Toggle Run Console)
+      if (e.altKey && e.code === 'Digit4') {
+        e.preventDefault();
+        if (bottomWindowOpen && activeBottomTab === 'run') {
+          setBottomWindowOpen(false);
+        } else {
+          setActiveBottomTab('run');
+          setBottomWindowOpen(true);
+        }
+        return;
+      }
+
+      // Alt+9 (Toggle Git Log)
+      if (e.altKey && e.code === 'Digit9') {
+        e.preventDefault();
+        if (bottomWindowOpen && activeBottomTab === 'git') {
+          setBottomWindowOpen(false);
+        } else {
+          setActiveBottomTab('git');
+          setBottomWindowOpen(true);
+        }
+        return;
+      }
+
+      // Ctrl+K (Commit), Ctrl+Alt+Z (Rollback), Ctrl+Shift+` (Branches), Alt+` (VCS operations = Git menu)
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === 'KeyK') {
+        e.preventDefault();
+        setActiveToolWindow('commit');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.code === 'KeyZ') {
+        e.preventDefault();
+        openRollbackModal();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Backquote') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('jetide:open-branches'));
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'Backquote') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('jetide:open-git-menu'));
+        return;
+      }
+
+      // Ctrl+T (Update Project / Pull)
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyT') {
+        e.preventDefault();
+        pull();
+        return;
+      }
+
+      // Ctrl+Shift+K (Push)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyK') {
+        e.preventDefault();
+        push();
+        return;
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') {
+        const now = Date.now();
+        const pressDuration = now - shiftDownTime;
+        // Only count quick distinct taps (< 250ms press duration)
+        if (shiftDownTime > 0 && pressDuration < 250) {
+          if (now - lastShiftRelease < 350) {
+            setSearchEverywhereOpen(true);
+            lastShiftRelease = 0;
+          } else {
+            lastShiftRelease = now;
+          }
+        } else {
+          lastShiftRelease = 0;
+        }
+        shiftDownTime = 0;
+      }
+    };
+
+    const handleBlur = () => { shiftDownTime = 0; lastShiftRelease = 0; };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, [
+    activeToolWindow,
+    bottomWindowOpen,
+    activeBottomTab,
+    setActiveToolWindow,
+    setBottomWindowOpen,
+    setActiveBottomTab,
+    setSearchEverywhereOpen,
+    executeRun,
+    pull,
+    push,
+    pickFile,
+    pickFolder,
+    closeTab,
+    activeTabId,
+    activeTab?.path,
+    workspacePath,
+    flushAutoSaves,
+    stopRun
+  ]);
+
+  return (
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-jb-bg text-jb-text font-sans">
+      {/* 1. TOP MAIN TOOLBAR */}
+      <MainToolbar />
+
+      {/* 2. MAIN WORKSPACE ROW */}
+      <div className="flex flex-1 overflow-hidden">
+        {/* Left Tool Window Stripe */}
+        <ToolWindowStripe />
+
+        {/* Left Drawer Panels with Resizer */}
+        {activeToolWindow !== 'none' && (
+          <div
+            className="relative flex shrink-0 h-full overflow-hidden"
+            style={{ width: `${leftDrawerWidth}px` }}
+          >
+            <div className="w-full h-full overflow-hidden">
+              {activeToolWindow === 'project' && <ProjectTree />}
+              {activeToolWindow === 'commit' && <CommitWindow />}
+              {activeToolWindow === 'structure' && <StructureWindow />}
+              {activeToolWindow === 'bookmarks' && <BookmarksWindow />}
+              {activeToolWindow === 'buildtools' && <BuildToolsWindow />}
+              {activeToolWindow === 'extensions' && <ExtensionsWindow />}
+              {activeToolWindow === 'todo' && <TodoWindow />}
+            </div>
+
+            {/* Vertical Drag Resizer Handle */}
+            <div
+              onMouseDown={startLeftResize}
+              className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-jb-blue/80 active:bg-jb-blue z-40 transition-colors shrink-0 select-none"
+              title="Drag to resize panel"
+            />
+          </div>
+        )}
+
+        {/* Center Editor Area & Bottom Tool Window */}
+        <div className="flex-1 flex flex-col overflow-hidden bg-jb-bg">
+          {/* Tabs Bar */}
+          <EditorTabs />
+
+          {/* Monaco Editor Container */}
+          <div className="flex-1 overflow-hidden relative">
+            <ErrorBoundary>
+              <MonacoEditor />
+            </ErrorBoundary>
+          </div>
+
+          {/* Bottom Tool Window (Terminal, Run, Git, Problems) */}
+          <ErrorBoundary>
+            <BottomToolWindow />
+          </ErrorBoundary>
+        </div>
+      </div>
+
+      {/* 3. BOTTOM STATUS BAR */}
+      <StatusBar />
+      <ToastHost />
+      <FirstRunCheck />
+      <GitPromptDialog />
+      <OpenFolderModal isOpen={openFolderOpen} onClose={() => setOpenFolderOpen(false)} />
+      <DiffViewerModal isOpen={!!diffReq} onClose={() => setDiffReq(null)} filePath={diffReq?.file ?? null} refName={diffReq?.ref ?? 'HEAD'} />
+      <TextDiffModal isOpen={!!compareReq} onClose={() => setCompareReq(null)} request={compareReq} />
+
+      {/* 4. SEARCH EVERYWHERE MODAL (Double-Shift) */}
+      <React.Suspense fallback={null}>
+        {searchEverywhereOpen && <SearchEverywhereModal />}
+
+        {pushOpen && (
+          <PushModal
+            repo={workspacePath}
+            onClose={() => setPushOpen(false)}
+            onPush={(list) => { setPushOpen(false); void (async () => { for (const o of list) await pushNow(o); })(); }}
+          />
+        )}
+
+        {/* 5. FIND / REPLACE IN FILES MODAL (Ctrl+Shift+F / Ctrl+Shift+R) */}
+        {findInFilesOpen && (
+          <FindInFilesModal
+            isOpen
+            onClose={() => setFindInFilesOpen(false)}
+            initialMode={findInFilesMode}
+            initialQuery={findInFilesQuery}
+            initialScope={findInFilesScope}
+          />
+        )}
+
+        {historyFile && <LocalHistoryModal file={historyFile} onClose={() => setHistoryFile(null)} />}
+        {compareBranches && <CompareBranchesModal base={compareBranches.base} target={compareBranches.target} onClose={() => setCompareBranches(null)} />}
+        {rebaseReq && <InteractiveRebaseModal repo={gitStatus?.repoPath || workspacePath} onto={rebaseReq.onto} label={rebaseReq.label} onClose={() => setRebaseReq(null)} />}
+
+        {/* 6. ROLLBACK CHANGES MODAL (Ctrl+Alt+Z) */}
+        {rollbackModalOpen && <RollbackModal />}
+      </React.Suspense>
+    </div>
+  );
+};
+
+export const App: React.FC = () => {
+  return (
+    <ErrorBoundary>
+      <IDEProvider>
+        <IDEShell />
+      </IDEProvider>
+    </ErrorBoundary>
+  );
+};
+
+export default App;
