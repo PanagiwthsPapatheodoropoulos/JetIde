@@ -398,3 +398,403 @@ export const MonacoEditor: React.FC = () => {
       if (head === null) { gutterDecorationsRef.current.clear(); return; }
       const diffs = computeGutterChanges(head, model.getValue());
       gutterDecorationsRef.current.set(
+        diffs.map((d) => ({
+          range: new monaco.Range(d.startLine, 1, d.endLine, 1),
+          options: {
+            isWholeLine: true,
+            linesDecorationsClassName:
+              d.type === 'added' ? 'jb-gutter-added' : d.type === 'deleted' ? 'jb-gutter-deleted' : 'jb-gutter-modified',
+            overviewRuler: {
+              color: d.type === 'added' ? themeColor('vcsAdded') : d.type === 'deleted' ? themeColor('vcsDeleted') : themeColor('blue'),
+              position: monaco.editor.OverviewRulerLane.Left,
+            },
+          },
+        }))
+      );
+    };
+
+    const loadHead = async (force = false) => {
+      const cacheKey = `${filePath}|HEAD`;
+      const cached = headContentCacheRef.current.get(cacheKey);
+      if (!force && cached && Date.now() - cached.timestamp < HEAD_CACHE_TTL_MS) { head = cached.content; apply(); return; }
+      try {
+        const res = await fetch(
+          `/api/git/file-at-head?path=${encodeURIComponent(workspacePath)}&file=${encodeURIComponent(filePath)}&ref=HEAD`
+        );
+        const data = await res.json();
+        if (cancelled) return;
+        if (data.success && data.existsInHead && data.content !== undefined) {
+          headContentCacheRef.current.set(cacheKey, { content: data.content, timestamp: Date.now() });
+          head = data.content;
+        } else {
+          headContentCacheRef.current.delete(cacheKey);
+          head = null;
+        }
+        apply();
+      } catch {}
+    };
+
+    const onEdit = editor.onDidChangeModelContent(() => { clearTimeout(timer); timer = setTimeout(apply, 250); });
+    const onRepo = () => { void loadHead(true); };
+    window.addEventListener('jetide:git-refresh', onRepo);
+    window.addEventListener('jetide:theme-changed', apply);       // overview-ruler colours follow the theme
+    timer = setTimeout(() => void loadHead(), 150);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      onEdit.dispose();
+      window.removeEventListener('jetide:git-refresh', onRepo);
+      window.removeEventListener('jetide:theme-changed', apply);
+    };
+  }, [activeTab?.path, workspacePath, editorVersion]);
+
+  // Stable ref to the latest tabs without making effects depend on their identity.
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+
+  // Warm up only the LSP-backed languages actually open, keyed on a stable string.
+  const warmKey = useMemo(
+    () => Array.from(new Set(
+      [activeTab?.language, splitTab?.language].filter((l): l is string => !!l && LSP_LANGS.has(l))
+    )).sort().join(','),
+    [activeTab?.language, splitTab?.language]
+  );
+
+  useEffect(() => {
+    if (!warmKey) return;
+    const warm = () => {
+      for (const lang of warmKey.split(',')) {
+        const t = [activeTabRef.current, splitTabRef.current, ...tabsRef.current].find((x) => x?.language === lang);
+        const filePath = t?.path || '';
+        const fallbackDir = filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : '';
+        fetch('/api/lsp/warmup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ language: lang, workspacePath: workspacePath || fallbackDir, filePath }),
+        })
+          .then(() => window.dispatchEvent(new CustomEvent('lsp-status-update')))
+          .catch(() => {});
+      }
+    };
+    warm();
+    // coming back to the window: wake a hibernated server (and reset its idle timer) before the first keystroke
+    const onFocus = () => { if (!document.hidden) warm(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [warmKey, workspacePath]);
+
+  // Models outlive tab switches (undo history + view state): dispose the ones whose tab was closed.
+  useEffect(() => {
+    const monaco = monacoRef.current || (window as any).monaco;
+    if (!monaco) return;
+    const open = new Set(tabs.map((t) => monaco.Uri.parse(toModelUri(t.path)).toString()));
+    const attached = new Set(monaco.editor.getEditors().map((e: any) => e.getModel()?.uri.toString()));
+    for (const m of monaco.editor.getModels()) {
+      if (m.uri.scheme !== 'file') continue;                 // leaves diff-editor (inmemory) models alone
+      const key = m.uri.toString();
+      if (!open.has(key) && !attached.has(key)) m.dispose();
+    }
+  }, [tabs, activeTab?.id]);
+
+  // <Editor defaultLanguage> only applies at model creation: apply status-bar language changes here.
+  useEffect(() => {
+    const monaco = monacoRef.current;
+    if (!monaco) return;
+    const pairs: Array<[any, any]> = [[editorRef.current, activeTab], [splitEditorRef.current, splitTab]];
+    for (const [ed, tab] of pairs) {
+      const model = ed?.getModel?.();
+      if (model && tab && model.getLanguageId() !== tab.language) monaco.editor.setModelLanguage(model, tab.language);
+    }
+  }, [activeTab?.id, activeTab?.language, splitTab?.id, splitTab?.language, editorVersion]);
+
+  // Word-based suggestions are what Monaco shows when our providers return nothing (cold server,
+  // empty answer): every word in the file, e.g. "RestController" after `n.`.
+  // Keep them only for languages that have no completion provider at all (markdown, yaml, sql ...).
+  useEffect(() => {
+    const pairs: Array<[any, any]> = [[editorRef.current, activeTab], [splitEditorRef.current, splitTab]];
+    for (const [ed, tab] of pairs) {
+      if (!ed || !tab) continue;
+      ed.updateOptions({ wordBasedSuggestions: LSP_LANGS.has(tab.language) ? 'off' : 'currentDocument' });
+    }
+  }, [activeTab?.id, activeTab?.language, splitTab?.id, splitTab?.language, editorVersion, editorOptions]);
+
+  // font / size changed in Settings: re-measure once the (possibly lazily loaded) font is really there
+  useEffect(() => {
+    const mon = monacoRef.current || (window as any).monaco;
+    const first = String(editorOptions.fontFamily ?? '').split(',')[0].trim();
+    (async () => {
+      try {
+        await document.fonts?.load(`${editorOptions.fontSize ?? 13.5}px ${first}`);
+        await document.fonts?.ready;
+        mon?.editor.remeasureFonts();
+      } catch {}
+    })();
+  }, [editorOptions]);
+
+  const handleEditorBeforeMount: BeforeMount = (monaco) => {
+    registerDynamicLspProviders(monaco, () => workspacePathRef.current);
+    registerExtraProviders(monaco, () => workspacePathRef.current);     // Tailwind swatches + Cargo crate lens
+    registerLspExtras(monaco, () => workspacePathRef.current);
+    registerTestLens(monaco);
+    registerEnhancedJavaSyntax(monaco);
+    installDiagnosticsBridge(monaco);
+    setupLspDiagnosticsListener(monaco);
+    registerSemanticTokens(monaco, () => workspacePathRef.current);
+
+    monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
+      target: monaco.languages.typescript.ScriptTarget.ESNext,
+      allowNonTextExtensions: true,
+      moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
+      module: monaco.languages.typescript.ModuleKind.ESNext,
+      noEmit: true,
+      esModuleInterop: true,
+      allowSyntheticDefaultImports: true,
+      jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
+      allowJs: true,
+      checkJs: false,
+    });
+    const diagnosticsOptions = {
+      noSemanticValidation: true,
+      noSyntaxValidation: true,
+      noSuggestionDiagnostics: true,
+    };
+    monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions(diagnosticsOptions);
+    monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions(diagnosticsOptions);
+
+    // The real LSP server is the sole authoritative provider.
+    const modeConfig = {
+      completionItems: false, hovers: false, definitions: false, references: false, documentSymbols: false,
+      documentHighlights: false, rename: false, diagnostics: false, signatureHelp: false, codeActions: false,
+      documentFormattingEdits: false, documentRangeFormattingEdits: false, onTypeFormattingEdits: false,
+    };
+    monaco.languages.typescript.javascriptDefaults.setModeConfiguration(modeConfig);
+    monaco.languages.typescript.typescriptDefaults.setModeConfiguration(modeConfig);
+
+    const off = {
+      completionItems: false, hovers: false, documentSymbols: false, documentHighlights: false,
+      rename: false, diagnostics: false, documentFormattingEdits: false, documentRangeFormattingEdits: false,
+      definitions: false, references: false, codeActions: false,
+    };
+    const disable = (d: any) => { try { d?.setModeConfiguration?.({ ...d.modeConfiguration, ...off }); } catch {} };
+    const L: any = monaco.languages;
+    disable(L.css?.cssDefaults); disable(L.css?.scssDefaults); disable(L.css?.lessDefaults);
+    disable(L.html?.htmlDefaults); disable(L.json?.jsonDefaults);
+  };
+
+  const setupEditorInstance = (editor: any, monaco: any, getTab: () => any) => {
+    (window as any).__jetide_active_editor = editor;
+    // Monaco measures glyph widths once; if the web font arrives later the caret drifts. Re-measure when it's ready.
+    try {
+      const fi = editor.getOption(monaco.editor.EditorOption.fontInfo);
+      void document.fonts?.load(`${fi.fontSize}px ${fi.fontFamily}`).catch(() => {});
+      void document.fonts?.ready.then(() => monaco.editor.remeasureFonts());
+    } catch {}
+    editor.onDidFocusEditorText?.(() => { (window as any).__jetide_active_editor = editor; });
+    editor.onDidFocusEditorWidget?.(() => { (window as any).__jetide_active_editor = editor; });
+
+    setupAutoClosingTags(editor, monaco);
+    const detachDebug = attachEditorDebugging(editor, monaco, getTab);
+    if (getTab()?.language === 'java') {
+      registerEnhancedJavaSyntax(monaco);
+    }
+
+    // Ctrl+Click / F12 navigation to other files
+    if (!isOpenerRegistered) {
+      isOpenerRegistered = true;
+      monaco.editor.registerEditorOpener({
+        openCodeEditor(_source: any, resource: any, selectionOrPosition: any) {
+          const targetPath = resource.fsPath || resource.path;
+          if (!targetPath) return false;
+          const fileName = targetPath.split(/[\\/]/).pop() || targetPath;
+          apiRef.current.openFile(targetPath, fileName).then(() => {
+            const line = selectionOrPosition?.lineNumber || selectionOrPosition?.startLineNumber || 1;
+            const column = selectionOrPosition?.column || selectionOrPosition?.startColumn || 1;
+            setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('jetide:reveal-line', { detail: { line, column } }));
+            }, 60);
+          });
+          return true;
+        },
+      });
+    }
+
+    // Render on the next frame (no 80-150ms gap where the text is missing), coalescing cursor + content events.
+    let blameFrame = 0;
+    let blameTimer: any = null;
+    const scheduleBlame = () => {
+      if (blameFrame) return;
+      blameFrame = requestAnimationFrame(() => {
+        blameFrame = 0;
+        renderInlineBlame(editor, monaco, blameLinesRef.current, gitLensEnabledRef.current);
+      });
+    };
+    // typing: leave the existing decoration alone, refresh once the user pauses
+    const scheduleBlameAfterTyping = () => { clearTimeout(blameTimer); blameTimer = setTimeout(scheduleBlame, 250); };
+    editor.onDidChangeCursorPosition((e: any) => {
+      if (!e?.position) return;
+      setCursorPosition({ line: e.position.lineNumber, col: e.position.column });
+      const navTab = getTab();
+      if (navTab) {
+        const vr = editor.getVisibleRanges?.()[0];
+        recordNav(navTab.path, navTab.name, e.position.lineNumber, Math.max(8, vr ? vr.endLineNumber - vr.startLineNumber : 0));
+      }
+      if (e.reason === 3 /* CursorChangeReason.Explicit: click / arrows */) scheduleBlame(); else scheduleBlameAfterTyping();
+    });
+    editor.onDidChangeModelContent(scheduleBlameAfterTyping);
+
+    // Intercept navigation keys before Monaco's internal commands consume them
+    const keyDispose = editor.onKeyDown((e: any) => {
+      const b = e.browserEvent as KeyboardEvent;
+      if (matches(b, effectiveCombo('navBack'))) {
+        e.preventDefault(); e.stopPropagation();
+        window.dispatchEvent(new CustomEvent('jetide:run-action', { detail: 'navBack' }));
+      } else if (matches(b, effectiveCombo('navForward'))) {
+        e.preventDefault(); e.stopPropagation();
+        window.dispatchEvent(new CustomEvent('jetide:run-action', { detail: 'navForward' }));
+      }
+    });
+    // Safety net: if Monaco ever drops the decoration while editing, put it back immediately.
+    editor.onDidChangeModelDecorations(() => {
+      if (editor.__gitlens_rendering || blameFrame) return;
+      const c = editor.__gitlens_decorations;
+      if (c && c.length === 0 && gitLensEnabledRef.current && blameLinesRef.current.length) scheduleBlame();
+    });
+
+    // Reload by path: every open tab has its own model, not only the active one.
+    const handleReloadTab = (e: any) => {
+      const { path: reloadedPath, content: newContent } = e.detail || {};
+      if (!reloadedPath || newContent === undefined) return;
+      const norm = (p: string) => (p || '').replace(/\\/g, '/').toLowerCase();
+      const target = norm(reloadedPath);
+      for (const m of monaco.editor.getModels()) {
+        if (m.uri.scheme !== 'file' || norm(m.uri.fsPath) !== target) continue;
+        const old = m.getValue();
+        if (old === newContent) continue;
+        // minimal edit: keeps cursor, scroll position and undo history
+        const max = Math.min(old.length, newContent.length);
+        let s = 0;
+        while (s < max && old.charCodeAt(s) === newContent.charCodeAt(s)) s++;
+        let e = 0;
+        while (e < max - s && old.charCodeAt(old.length - 1 - e) === newContent.charCodeAt(newContent.length - 1 - e)) e++;
+        const a = m.getPositionAt(s), b = m.getPositionAt(old.length - e);
+        m.pushEditOperations([], [{ range: new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column), text: newContent.slice(s, newContent.length - e) }], () => null);
+      }
+    };
+    window.addEventListener('jetide:reload-tab', handleReloadTab);
+
+    const handleReveal = (e: any) => {
+      const line = e.detail?.line;
+      const column = e.detail?.column || 1;
+      if (line && typeof line === 'number' && (window as any).__jetide_active_editor === editor) {
+        editor.revealPositionInCenter({ lineNumber: line, column });
+        editor.setPosition({ lineNumber: line, column });
+        editor.focus();
+      }
+    };
+    window.addEventListener('jetide:reveal-line', handleReveal);
+
+    // Right-click on the gutter -> Annotate with Git Blame
+    const contextMenuDispose = editor.onContextMenu((e: any) => {
+      const t = e.target?.type;
+      if (
+        t === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS ||
+        t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
+        t === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS
+      ) {
+        e.event.preventDefault();
+        e.event.stopPropagation();
+        setGutterMenu({ x: e.event.posx, y: e.event.posy });
+      }
+    });
+
+    let syncTimer: any = null;
+    const pushSync = () => {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        const tab = getTab();
+        const model = editor.getModel();
+        if (!tab || !model || model.isDisposed() || !LSP_LANGS.has(tab.language)) return;
+        if (tab.isReadOnly || tab.isDecompiled) return;
+        const sentVersion = model.getVersionId();
+        const sentUri = model.uri.toString();
+        if (isSynced(sentUri, sentVersion)) return;            // the completion request already delivered this version
+        fetch('/api/lsp/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            language: tab.language,
+            filePath: tab.path,
+            code: model.getValue(),
+            workspacePath: workspacePathRef.current,
+          }),
+        }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.synced) noteSynced(sentUri, sentVersion); }).catch(() => {});
+      }, 300);
+    };
+    pushSync();
+    const syncDispose = editor.onDidChangeModelContent(pushSync);
+    const syncModelDispose = editor.onDidChangeModel(pushSync);     // a newly activated tab must reach the language server
+    window.addEventListener('jetide:backend-up', pushSync);          // fresh backend has no copy of the open buffers
+    let wasUp = new Set<string>();
+    const onLspUp = (e: Event) => {
+      const list: Array<{ language: string; status: string }> = (e as CustomEvent).detail || [];
+      const up = new Set(list.filter((s) => s.status === 'running' || s.status === 'indexing').map((s) => s.language));
+      const fresh = [...up].some((l) => !wasUp.has(l));     // a server just (re)appeared: it has none of our buffers
+      wasUp = up;
+      if (fresh) { resetSynced(); pushSync(); }
+    };
+    window.addEventListener('lsp-status-push', onLspUp);
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => {
+      const tab = getTab();
+      if (!tab) return;
+      await runSaveActions(editor, monaco, tab);
+      apiRef.current.saveFile(tab.id);
+    });
+
+    const selectedOrWord = (): string => {
+      const selection = editor.getSelection();
+      const model = editor.getModel();
+      if (!model || !selection) return '';
+      let text = model.getValueInRange(selection);
+      if (!text) {
+        const word = model.getWordAtPosition(selection.getPosition());
+        if (word) text = word.word;
+      }
+      return text || '';
+    };
+
+    // Ctrl+F: Monaco's built-in command (seeded from the selection by `seedSearchStringFromSelection`).
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF, () => {
+      window.dispatchEvent(new CustomEvent('jetide:find-in-files', { detail: { query: selectedOrWord(), mode: 'find' } }));
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyR, () => {
+      window.dispatchEvent(new CustomEvent('jetide:find-in-files', { detail: { query: selectedOrWord(), mode: 'replace' } }));
+    });
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyH, () => {
+      editor.getAction('editor.action.startFindReplaceAction')?.run();
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR, () => {
+      editor.getAction('editor.action.startFindReplaceAction')?.run();
+    });
+    editor.addCommand(monaco.KeyCode.F3, () => { editor.getAction('editor.action.nextMatchFindAction')?.run(); });
+    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.F3, () => { editor.getAction('editor.action.previousMatchFindAction')?.run(); });
+
+    const handleGoToLine = () => {
+      if ((window as any).__jetide_active_editor === editor) editor.getAction('editor.action.gotoLine')?.run();
+    };
+    window.addEventListener('jetide:goto-line', handleGoToLine);
+
+    // Line separator switch (CRLF <-> LF) coming from the Status Bar
+    const handleSetContent = (e: any) => {
+      const tab = getTab();
+      if (!tab || !e?.detail || e.detail.tabId !== tab.id) return;
+      const model = editor.getModel();
+      if (!model) return;
+      editor.pushUndoStop();
+      model.pushEOL(e.detail.eol === 'CRLF' ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
+      editor.pushUndoStop();
+    };
+    window.addEventListener('jetide:set-content', handleSetContent as EventListener);
