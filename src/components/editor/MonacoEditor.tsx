@@ -798,3 +798,403 @@ export const MonacoEditor: React.FC = () => {
       editor.pushUndoStop();
     };
     window.addEventListener('jetide:set-content', handleSetContent as EventListener);
+
+    // Optimize Imports (Ctrl+Alt+O): real language server first, regex only as an offline fallback
+    const handleOptimizeImports = async () => {
+      if ((window as any).__jetide_active_editor !== editor) return;
+      const currentTab = getTab();
+      const model = editor.getModel();
+      if (!currentTab || !model) return;
+      const code = model.getValue();
+      const versionBefore = model.getVersionId();
+      const norm = (p: string) => (p || '').replace(/\\/g, '/').toLowerCase();
+
+      try {
+        const last = model.getLineCount();
+        const res = await fetch('/api/lsp/codeAction', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            language: currentTab.language,
+            filePath: currentTab.path,
+            code,
+            workspacePath: workspacePathRef.current,
+            only: ['source.organizeImports'],
+            range: { startLine: 1, startCol: 1, endLine: last, endCol: model.getLineMaxColumn(last) },
+          }),
+        });
+        const data = await res.json();
+        if (data.success && Array.isArray(data.actions)) {
+          if (model.isDisposed() || model.getVersionId() !== versionBefore) return;   // user kept typing: don't apply stale edits
+          const here = norm(model.uri.fsPath);
+          const edits: any[] = [];
+          for (const act of data.actions) {
+            for (const [uri, list] of Object.entries<any[]>(act.edit?.changes ?? {})) {
+              if (norm(monaco.Uri.parse(uri).fsPath) !== here) continue;
+              for (const te of list) {
+                edits.push({
+                  range: new monaco.Range(te.range.start.line + 1, te.range.start.character + 1, te.range.end.line + 1, te.range.end.character + 1),
+                  text: te.newText || '',
+                  forceMoveMarkers: true,
+                });
+              }
+            }
+            if (edits.length) break;
+          }
+          if (edits.length) {
+            editor.pushUndoStop();
+            editor.executeEdits('organize-imports', edits);
+            editor.pushUndoStop();
+          }
+          return;      // the server answered (even "nothing to do"): never second-guess it with the regex fallback
+        }
+      } catch {}
+
+      const optimized = optimizeImports(code, currentTab.language || '');
+      if (optimized !== code && !model.isDisposed() && model.getVersionId() === versionBefore) {
+        editor.executeEdits('optimize-imports', [{ range: model.getFullModelRange(), text: optimized, forceMoveMarkers: true }]);
+        editor.pushUndoStop();
+      }
+    };
+    window.addEventListener('jetide:optimize-imports', handleOptimizeImports);
+
+    const handleFormatCode = () => {
+      if ((window as any).__jetide_active_editor === editor) editor.getAction('editor.action.formatDocument')?.run();
+    };
+    window.addEventListener('jetide:format-code', handleFormatCode);
+
+    // Debounced unresolved-symbol scan
+    let unresolvedScanTimer: any = null;
+    const triggerUnresolvedScan = () => {
+      clearTimeout(unresolvedScanTimer);
+      unresolvedScanTimer = setTimeout(() => {
+        const model = editor.getModel();
+        if (model && !model.isDisposed()) scanModelUnresolvedSymbols(monaco, model, workspacePathRef.current);
+      }, 350);
+    };
+    triggerUnresolvedScan();
+    const modelContentChangeDispose = editor.onDidChangeModelContent(triggerUnresolvedScan);
+    const modelChangeDispose = editor.onDidChangeModel(triggerUnresolvedScan);
+    window.addEventListener('lsp-status-update', triggerUnresolvedScan);
+
+    editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.Enter, () => { editor.getAction('editor.action.quickFix')?.run(); });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyO, () => { void handleOptimizeImports(); });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyB, () => { editor.getAction('editor.action.goToImplementation')?.run(); });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyB, () => { editor.getAction('editor.action.goToTypeDefinition')?.run(); });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyMod.Shift | monaco.KeyCode.KeyT, () => { editor.getAction('editor.action.refactor')?.run(); });
+    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.F6, () => { editor.getAction('editor.action.rename')?.run(); });
+    // IntelliJ-style refactorings. Kinds are hierarchical, so whatever the running server offers shows up:
+    // one match applies directly, several open Monaco's picker.
+    for (const r of [
+      { id: 'extractMethod', label: 'Extract Method / Function…', kind: 'refactor.extract.function', key: monaco.KeyCode.KeyM },
+      { id: 'extractVariable', label: 'Extract Variable…', kind: 'refactor.extract.variable', key: monaco.KeyCode.KeyV },
+      { id: 'extractConstant', label: 'Extract Constant…', kind: 'refactor.extract.constant', key: monaco.KeyCode.KeyC },
+      { id: 'extractField', label: 'Extract Field…', kind: 'refactor.extract.field', key: monaco.KeyCode.KeyF },
+      { id: 'inline', label: 'Inline…', kind: 'refactor.inline', key: 0 },
+      { id: 'move', label: 'Move…', kind: 'refactor.move', key: 0 },
+    ]) {
+      editor.addAction({
+        id: `jetide.refactor.${r.id}`,
+        label: r.label,
+        contextMenuGroupId: '1_modification',
+        contextMenuOrder: 1.5,
+        keybindings: r.key ? [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | r.key] : undefined,
+        run: () => { editor.trigger('jetide', 'editor.action.codeAction', { kind: r.kind, apply: 'ifSingle' }); },
+      });
+    }
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyD, () => { editor.getAction('editor.action.copyLinesDownAction')?.run(); });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyY, () => { editor.getAction('editor.action.deleteLines')?.run(); });
+    editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.KeyJ, () => { editor.getAction('editor.action.addSelectionToNextFindMatch')?.run(); });   // IntelliJ's multi-cursor key
+    editor.addCommand(monaco.KeyCode.F2, () => { editor.getAction('editor.action.marker.next')?.run(); });
+    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.F2, () => { editor.getAction('editor.action.marker.prev')?.run(); });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyL, () => { editor.getAction('editor.action.formatDocument')?.run(); });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyA, () => { apiRef.current.setSearchEverywhereOpen(true); });
+
+    editor.addAction({
+      id: 'jetide.compareWithClipboard',
+      label: 'Compare with Clipboard',
+      contextMenuGroupId: '9_cutcopypaste',
+      contextMenuOrder: 4,
+      run: async (ed: any) => {
+        try {
+          const clipText = await navigator.clipboard.readText();
+          const curTab = getTab();
+          window.dispatchEvent(new CustomEvent('jetide:compare', {
+            detail: {
+              originalTitle: 'Clipboard',
+              originalText: clipText,
+              modifiedTitle: curTab?.name || 'Current Editor',
+              modifiedText: ed.getValue(),
+              language: curTab?.language,
+              filePath: curTab?.path,
+            }
+          }));
+        } catch {}
+      }
+    });
+
+    // VCS shortcuts (Monaco would otherwise use Ctrl+K as a chord prefix and Ctrl+Shift+K for "delete line")
+    const fire = (name: string) => () => window.dispatchEvent(new CustomEvent('jetide:shortcut', { detail: name }));
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, fire('commit'));
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyK, fire('push'));
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Backquote, fire('branches'));
+    editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.Backquote, fire('git-menu'));
+
+    const tab = getTab();
+    editor.updateOptions({ readOnly: Boolean(tab?.isReadOnly || tab?.isDecompiled) });
+
+    const onLspPush = (e: Event) => {
+      const pending = (window as any).__jetide_pending_suggest;
+      const servers: Array<{ status: string }> = (e as CustomEvent).detail || [];
+      if (pending && Date.now() - pending < 90_000 && servers.some((s) => s.status === 'running') && editor.hasTextFocus?.()) {
+        (window as any).__jetide_pending_suggest = 0;
+        editor.trigger('jetide', 'editor.action.triggerSuggest', {});
+      }
+    };
+    window.addEventListener('lsp-status-push', onLspPush);
+
+    editor.onDidDispose(() => {
+      window.removeEventListener('lsp-status-push', onLspPush);
+      window.removeEventListener('jetide:reveal-line', handleReveal);
+      window.removeEventListener('jetide:goto-line', handleGoToLine);
+      window.removeEventListener('jetide:set-content', handleSetContent as EventListener);
+      window.removeEventListener('jetide:reload-tab', handleReloadTab);
+      window.removeEventListener('jetide:optimize-imports', handleOptimizeImports);
+      window.removeEventListener('jetide:format-code', handleFormatCode);
+      window.removeEventListener('lsp-status-update', triggerUnresolvedScan);
+      window.removeEventListener('jetide:backend-up', pushSync);
+      window.removeEventListener('lsp-status-push', onLspUp);
+      clearTimeout(unresolvedScanTimer);
+      clearTimeout(syncTimer);
+      cancelAnimationFrame(blameFrame);
+      clearTimeout(blameTimer);
+      syncDispose.dispose();
+      syncModelDispose.dispose();
+      modelContentChangeDispose.dispose();
+      modelChangeDispose.dispose();
+      contextMenuDispose.dispose();
+      keyDispose.dispose();
+      detachDebug();
+    });
+  };
+
+  if (!activeTab) {
+    if (!workspacePath) return <WelcomeScreen />;
+
+    const projectName = workspacePath.split(/[\\/]/).pop() || 'Project';
+    const Kbd: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+      <kbd className="text-white font-mono text-[11px] bg-jb-sidebar px-2 py-0.5 rounded border border-jb-border w-fit">{children}</kbd>
+    );
+    const rows: Array<[string, string]> = [
+      ['Search Everywhere', 'Double Shift'],
+      ['Find in Files', effectiveCombo('findInFiles') || '—'],
+      ['Run Code', effectiveCombo('run') || '—'],
+      ['Project Tree', effectiveCombo('toolProject') || '—'],
+      ['Commit Window', effectiveCombo('toolCommit') || '—'],
+      ['Terminal', effectiveCombo('toggleTerminal') || '—'],
+    ];
+
+    return (
+      <div className="flex-1 w-full h-full bg-jb-bg flex flex-col items-center justify-center select-none text-jb-textDim font-sans p-6">
+        <div className="flex flex-col items-center max-w-md w-full">
+          <JetIDELogo className="w-16 h-16 opacity-20 mb-6 grayscale hover:grayscale-0 transition-all cursor-pointer" />
+          <div className="text-[14px] font-medium text-jb-textMuted mb-6 flex items-center gap-2">
+            <span className="text-white font-semibold">{projectName}</span>
+            <span className="text-jb-textDim">&bull;</span>
+            <span>JetIDE Universal</span>
+          </div>
+          <div className="w-full bg-jb-panel/50 border border-jb-border/60 rounded-lg p-5 shadow-lg backdrop-blur-sm">
+            <div className="grid grid-cols-[140px_auto] gap-x-4 gap-y-2.5 text-[12px] items-center">
+              {rows.map(([label, keys]) => (
+                <React.Fragment key={label}>
+                  <span className="text-right text-jb-textDim">{label}</span>
+                  <Kbd>{keys}</Kbd>
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
+          <div className="mt-6 text-[12px] text-jb-textDim text-center">
+            Open a file from the{' '}
+            <span className="text-jb-blue font-medium cursor-pointer hover:underline" onClick={() => setSearchEverywhereOpen(true)}>
+              Project View
+            </span>{' '}
+            or press <Kbd>Double Shift</Kbd>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Shared pieces (identical in single and split mode)
+  // ---------------------------------------------------------------------------
+  const breadcrumbBar = (
+    <div className="flex items-center justify-between bg-[#26282b] border-b border-jb-border/70 pr-2 shrink-0">
+      <Breadcrumbs filePath={activeTab.path} workspacePath={workspacePath} language={activeTab.language} />
+      <div className="flex items-center gap-1 shrink-0 py-0.5">
+        {(activeTab.language === 'markdown' || activeTab.name.endsWith('.md')) && !activeTab.isImage && (
+          <div className="flex items-center gap-0.5 bg-jb-sidebar border border-jb-border rounded px-1 py-0.5 mr-1">
+            <button
+              onClick={() => setMdPreviewMode('editor')}
+              className={`px-1.5 py-0.5 rounded text-[10.5px] transition-colors ${mdPreviewMode === 'editor' ? 'bg-jb-bg text-white font-medium' : 'text-jb-textDim hover:text-white'}`}
+              title="Editor only"
+            >
+              Editor
+            </button>
+            <button
+              onClick={() => setMdPreviewMode('split')}
+              className={`px-1.5 py-0.5 rounded text-[10.5px] transition-colors ${mdPreviewMode === 'split' ? 'bg-jb-bg text-white font-medium' : 'text-jb-textDim hover:text-white'}`}
+              title="Editor & Preview side-by-side"
+            >
+              Split
+            </button>
+            <button
+              onClick={() => setMdPreviewMode('preview')}
+              className={`px-1.5 py-0.5 rounded text-[10.5px] transition-colors ${mdPreviewMode === 'preview' ? 'bg-jb-bg text-white font-medium' : 'text-jb-textDim hover:text-white'}`}
+              title="Preview only"
+            >
+              Preview
+            </button>
+          </div>
+        )}
+        <button
+          onClick={handleToggleGitLens}
+          className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] transition-colors ${
+            gitLensEnabled
+              ? 'text-jb-text hover:text-white hover:bg-jb-hover'
+              : 'text-jb-textDim/50 hover:text-jb-textDim hover:bg-jb-hover'
+          }`}
+          title={`GitLens line blame: ${gitLensEnabled ? 'Enabled' : 'Disabled'}`}
+        >
+          {gitLensEnabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+    </div>
+  );
+
+  const readOnlyBanner = !activeTab.isImage && (activeTab.isDecompiled || activeTab.isReadOnly) && (
+    <div className="h-6 bg-[#2d2f34] border-b border-jb-border px-3 flex items-center justify-between text-[11px] text-jb-textDim select-none shrink-0">
+      <div className="flex items-center gap-1.5 truncate">
+        <span className="text-jb-amber text-[10px]">🔒</span>
+        <span className="text-jb-text font-mono text-[10.5px] truncate">
+          {activeTab.decompiledBanner || 'Read-only library file. Editing is disabled.'}
+        </span>
+      </div>
+      <span className="text-[9.5px] font-semibold text-jb-textDim uppercase tracking-wider bg-[#222427] px-1.5 py-0.5 rounded border border-[#3b3e43] shrink-0">
+        Read-Only
+      </span>
+    </div>
+  );
+
+  const blameGutter = !activeTab.isImage && isBlameAnnotated && (
+    <GitBlameGutter
+      editor={editorRef.current}
+      blameLines={blameLines}
+      baseContent={blameBaseContent}
+      currentContent={liveContent}
+      onClose={() => setIsBlameAnnotated(false)}
+      onOpenDiff={(hash) => setDiffModalState({ isOpen: true, filePath: activeTab.path, refName: `${hash}^` })}
+    />
+  );
+
+  const primaryEditor = activeTab.isImage ? (
+    <ImageViewer filePath={activeTab.path} fileName={activeTab.name} />
+  ) : (activeTab.language === 'markdown' || activeTab.name.endsWith('.md')) && mdPreviewMode === 'preview' ? (
+    <MarkdownPreview content={liveContent} filePath={activeTab.path} />
+  ) : (activeTab.language === 'markdown' || activeTab.name.endsWith('.md')) && mdPreviewMode === 'split' ? (
+    <div className="flex-1 w-full h-full flex flex-row overflow-hidden">
+      <div className="flex-1 h-full relative overflow-hidden border-r border-jb-border">
+        <Editor
+          path={toModelUri(activeTab.path)}
+          height="100%"
+          width="100%"
+          keepCurrentModel
+          defaultLanguage={activeTab.language}
+          defaultValue={tabStore.getContent(activeTab.id)}
+          theme={MONACO_THEME}
+          beforeMount={handleEditorBeforeMount}
+          onMount={(editor, monaco) => {
+            editorRef.current = editor;
+            monacoRef.current = monaco;
+            gutterDecorationsRef.current = null;
+            setEditorVersion((v) => v + 1);
+            setupEditorInstance(editor, monaco, () => activeTabRef.current);
+          }}
+          onChange={(value) => {
+            if (value !== undefined) updateTabContent(activeTab.id, value);
+          }}
+          options={editorOptions}
+        />
+      </div>
+      <div className="flex-1 h-full relative overflow-hidden">
+        <MarkdownPreview content={liveContent} filePath={activeTab.path} />
+      </div>
+    </div>
+  ) : (
+    <Editor
+      path={toModelUri(activeTab.path)}
+      height="100%"
+      width="100%"
+      keepCurrentModel
+      defaultLanguage={activeTab.language}
+      defaultValue={tabStore.getContent(activeTab.id)}
+      theme={MONACO_THEME}
+      beforeMount={handleEditorBeforeMount}
+      onMount={(editor, monaco) => {
+        editorRef.current = editor;
+        monacoRef.current = monaco;
+        gutterDecorationsRef.current = null;
+        setEditorVersion((v) => v + 1);
+        setupEditorInstance(editor, monaco, () => activeTabRef.current);
+      }}
+      onChange={(value) => {
+        if (value !== undefined) updateTabContent(activeTab.id, value);
+      }}
+      options={editorOptions}
+    />
+  );
+
+  const gutterContextMenu = gutterMenu && (
+    <div
+      data-ctx-menu
+      className="fixed z-[350] bg-[#2b2d30] border border-[#43454b] rounded shadow-2xl py-1 px-1 min-w-[210px] text-[12.5px] font-sans text-jb-text select-none animate-in fade-in zoom-in-95 duration-75"
+      style={{ left: gutterMenu.x, top: gutterMenu.y }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button
+        onClick={() => { setIsBlameAnnotated((prev) => !prev); setGutterMenu(null); }}
+        className="w-full px-3 py-1.5 text-left hover:bg-[#3574f0] hover:text-white rounded flex items-center justify-between group transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-2">
+          <GitCommit className="w-3.5 h-3.5 text-jb-blue group-hover:text-white" />
+          <span>{isBlameAnnotated ? 'Close Annotations' : 'Annotate with Git Blame'}</span>
+        </div>
+        {isBlameAnnotated && <span className="text-[11px] text-jb-green font-bold ml-2">✓</span>}
+      </button>
+    </div>
+  );
+
+  const diffModal = (
+    <DiffViewerModal
+      isOpen={diffModalState.isOpen}
+      onClose={() => setDiffModalState({ isOpen: false, filePath: null })}
+      filePath={diffModalState.filePath}
+      refName={diffModalState.refName}
+    />
+  );
+
+  // ---------------------------------------------------------------------------
+  // Side-by-side split mode
+  // ---------------------------------------------------------------------------
+  if (isSplit && splitTab) {
+    return (
+      <div className="flex-1 w-full h-full flex flex-col overflow-hidden bg-jb-bg">
+        {breadcrumbBar}
+        {readOnlyBanner}
+
+        <div className="flex-1 w-full h-full flex flex-row overflow-hidden">
+          {/* LEFT PANE */}
+          <div className="flex-1 min-w-0 h-full flex flex-col border-r border-jb-border relative">
+            <div className="h-7 bg-jb-sidebar/80 border-b border-jb-border/60 px-3 flex items-center justify-between text-[11px] text-jb-textDim shrink-0 select-none">
+              <div className="flex items-center gap-1.5 truncate">
+                {getFileIcon(activeTab.name)}
