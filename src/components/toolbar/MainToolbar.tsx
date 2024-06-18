@@ -398,3 +398,184 @@ export const MainToolbar: React.FC = () => {
             title={tip('Run', 'run')}
           >
             <RunPlayIcon className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Green Debug Bug */}
+          <button
+            onClick={async () => {
+              if (debugStore.get().status !== 'idle') { debugClient.command('stop'); return; }
+              if (!activeTab) return;
+              await flushAutoSaves();
+              debugClient.start(activeTab.path, workspacePath);
+            }}
+            className="p-1.5 hover:bg-jb-hover transition-colors"
+            title="Debug (Shift+F9)"
+          >
+            <DebugBugIcon className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Red Stop Square */}
+          {isRunning && (
+            <button
+              onClick={stopRun}
+              className="p-1.5 hover:bg-jb-hover transition-colors"
+              title="Stop Process (Ctrl+F2)"
+            >
+              <StopSquareIcon className="w-3.5 h-3.5 animate-pulse" />
+            </button>
+          )}
+        </div>
+
+        {/* User Profile */}
+        <div ref={profileContainerRef} className="relative">
+          <button
+            onClick={() => setProfileMenuOpen(!profileMenuOpen)}
+            className={`p-1.5 rounded hover:bg-jb-hover transition-colors ${profileMenuOpen ? 'bg-jb-hover text-white' : 'text-jb-textMuted hover:text-white'}`}
+            title="User Profile & Personas"
+          >
+            <User className="w-3.5 h-3.5" />
+          </button>
+
+          {profileMenuOpen && (
+            <div className="absolute right-0 top-full mt-1.5 w-60 bg-jb-panel border border-jb-border rounded-lg shadow-2xl py-1.5 z-50 text-[12px] animate-fade-in select-none app-region-no-drag">
+              <div className="px-3 py-2 border-b border-jb-border/60 flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-full bg-jb-blue/20 text-jb-blue border border-jb-blue/40 flex items-center justify-center font-bold text-[12px]">
+                  J
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-white font-medium truncate">JetIDE Workspace</div>
+                  <div className="text-[10.5px] text-jb-textDim truncate">Active Persona: Default</div>
+                </div>
+              </div>
+
+              <div className="py-1">
+                <button
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setSettingsSection('profiles');
+                    setSettingsModalOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-jb-hover text-jb-text hover:text-white flex items-center gap-2 transition-colors"
+                >
+                  <Users className="w-3.5 h-3.5 text-jb-amber" />
+                  <span>Profiles & Persona Packs</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setSettingsSection('keymap');
+                    setSettingsModalOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-jb-hover text-jb-text hover:text-white flex items-center gap-2 transition-colors"
+                >
+                  <Keyboard className="w-3.5 h-3.5 text-jb-blue" />
+                  <span>Keyboard Shortcuts (Keymap)</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setSettingsSection('appearance');
+                    setSettingsModalOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-jb-hover text-jb-text hover:text-white flex items-center gap-2 transition-colors"
+                >
+                  <Palette className="w-3.5 h-3.5 text-purple-400" />
+                  <span>Appearance & Themes</span>
+                </button>
+              </div>
+
+              <div className="border-t border-jb-border/60 pt-1 mt-1">
+                <button
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setSettingsSection('editor');
+                    setSettingsModalOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-jb-hover text-jb-text hover:text-white flex items-center gap-2 transition-colors"
+                >
+                  <Settings className="w-3.5 h-3.5 text-jb-textDim" />
+                  <span>Settings...</span>
+                  <span className="ml-auto text-[10px] text-jb-textDim font-mono">Ctrl+Alt+S</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Search Everywhere (Double-Shift) */}
+        <button
+          onClick={() => setSearchEverywhereOpen(true)}
+          className="p-1.5 rounded hover:bg-jb-hover text-jb-textMuted hover:text-white"
+          title="Search Everywhere (Double Shift)"
+        >
+          <Search className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Find in Files (Ctrl+Shift+F) */}
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent('jetide:open-find-in-files', { detail: { mode: 'find' } }))}
+          className="p-1.5 rounded hover:bg-jb-hover text-jb-textMuted hover:text-white"
+          title="Find in Files (Ctrl+Shift+F)"
+        >
+          <FileSearch className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Settings (Ctrl+Alt+S) */}
+        <button
+          onClick={() => {
+            setSettingsSection('editor');
+            setSettingsModalOpen(true);
+          }}
+          className="p-1.5 rounded hover:bg-jb-hover text-jb-textMuted hover:text-white"
+          title="Settings (Ctrl+Alt+S)"
+        >
+          <Settings className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Window Controls */}
+        <div
+          className="flex items-center ml-2 border-l border-jb-border pl-1 app-region-no-drag"
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
+          <button
+            onClick={() => handleWindowControl('minimize')}
+            className="w-7 h-7 flex items-center justify-center hover:bg-jb-hover text-jb-textDim hover:text-white"
+            title="Minimize"
+          >
+            <Minus className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => handleWindowControl('maximize')}
+            className="w-7 h-7 flex items-center justify-center hover:bg-jb-hover text-jb-textDim hover:text-white"
+            title="Maximize / Toggle Fullscreen"
+          >
+            <Square className="w-2.5 h-2.5" />
+          </button>
+          <button
+            onClick={() => handleWindowControl('close')}
+            className="w-7 h-7 flex items-center justify-center hover:bg-red-600 text-jb-textDim hover:text-white"
+            title="Close"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* MODALS */}
+      <RunConfigModal
+        isOpen={runConfigModalOpen}
+        onClose={() => setRunConfigModalOpen(false)}
+        onSelectConfig={(cfg) => setSelectedRunConfig(cfg)}
+      />
+
+      <SettingsModal
+        isOpen={settingsModalOpen}
+        onClose={() => {
+          setSettingsModalOpen(false);
+          setSettingsSection(undefined);
+        }}
+        initialSection={settingsSection}
+      />
+    </header>
+  );
+};
