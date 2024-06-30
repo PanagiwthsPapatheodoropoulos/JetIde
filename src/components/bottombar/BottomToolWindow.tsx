@@ -1,0 +1,226 @@
+import React, { useState, useEffect } from 'react';
+import { useIDE } from '../../context/IDEContext';
+import { useIsRunning } from '../../store/runStore';
+import { TerminalView } from './TerminalView';
+import { RunConsoleView } from './RunConsoleView';
+import { GitLogView } from './GitLogView';
+import { ProblemsView } from './ProblemsView';
+import { DebugView } from './DebugView';
+import { TestRunnerView } from './TestRunnerView';
+import { DatabaseView } from './DatabaseView';
+import { useDebugStatus } from '../../store/debugStore';
+import { Minus, Square, X, ChevronUp, ChevronDown } from 'lucide-react';
+import { ActiveBottomTab } from '../../types/ide';
+import { ErrorBoundary } from '../common/ErrorBoundary';
+import { getIdeMarkers, subscribeDiagnostics } from '../../utils/diagnostics';
+import { getCachedLspDiagnostics } from '../../utils/monacoLspBridge';
+
+const normFile = (p: string) => (p || '').replace(/\\/g, '/').replace(/^file:\/+/i, '').replace(/^\/(?=[a-zA-Z]:)/, '').toLowerCase();
+
+export const BottomToolWindow: React.FC = () => {
+  const {
+    bottomWindowOpen,
+    setBottomWindowOpen,
+    activeBottomTab,
+    setActiveBottomTab,
+    workspacePath,
+    tabs,
+  } = useIDE();
+  const tabsRef = React.useRef(tabs);
+  tabsRef.current = tabs;
+  const isRunning = useIsRunning();
+  const debugStatus = useDebugStatus();
+  const [problemCount, setProblemCount] = useState(0);
+
+  useEffect(() => {
+    const update = () => {
+      let n = getIdeMarkers().filter((m) => m.severity >= 4).length;
+      const open = new Set(tabsRef.current.map((t) => normFile(t.path)));
+      const ws = normFile(workspacePath).replace(/\/+$/, '');
+      for (const { filePath, diagnostics } of getCachedLspDiagnostics()) {   // same rule as the Problems list
+        const k = normFile(filePath);
+        if (open.has(k) || (ws && !k.startsWith(ws + '/'))) continue;
+        n += diagnostics.filter((d: any) => d.severity === 1 || d.severity === 2).length;
+      }
+      setProblemCount(n);
+    };
+    update();
+    return subscribeDiagnostics(update);
+  }, [workspacePath, tabs.length]);
+
+  // debugClient.start() fires this: reveal the Debug tab when a session begins
+  useEffect(() => {
+    const show = () => {
+      setActiveBottomTab('debug');
+      setBottomWindowOpen(true);
+    };
+    window.addEventListener('jetide:show-debug', show);
+    return () => window.removeEventListener('jetide:show-debug', show);
+  }, [setActiveBottomTab, setBottomWindowOpen]);
+
+  // "Run Tests" from the project tree: reveal the Tests tab, TestRunnerView picks the request up
+  useEffect(() => {
+    const run = (e: Event) => {
+      (window as any).__jetide_pending_tests = (e as CustomEvent).detail;
+      setActiveBottomTab('tests');
+      setBottomWindowOpen(true);
+      setTimeout(() => window.dispatchEvent(new Event('jetide:run-tests-now')), 80);
+    };
+    window.addEventListener('jetide:run-tests', run);
+    return () => window.removeEventListener('jetide:run-tests', run);
+  }, [setActiveBottomTab, setBottomWindowOpen]);
+
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [height, setHeight] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('jetide_bottom_height');
+      if (saved) {
+        const val = parseInt(saved, 10);
+        if (!isNaN(val) && val >= 60) return val;
+      }
+    } catch {}
+    return 260;
+  });
+
+  const isDraggingRef = React.useRef(false);
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    isDraggingRef.current = true;
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      if (!isDraggingRef.current) return;
+      const maxHeight = Math.floor(window.innerHeight * 0.92);
+      const minHeight = 60;
+      const newHeight = Math.max(minHeight, Math.min(maxHeight, window.innerHeight - moveEvent.clientY - (document.querySelector('footer')?.getBoundingClientRect().height ?? 24)));
+      // Monaco's automaticLayout handles the container resize itself - no manual
+      // window resize dispatch on every mousemove (that caused extra layout passes).
+      setHeight(newHeight);
+    };
+
+    const handleMouseUp = () => {
+      isDraggingRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+      setHeight((h) => {
+        try {
+          localStorage.setItem('jetide_bottom_height', String(h));
+        } catch {}
+        return h;
+      });
+      window.dispatchEvent(new Event('resize'));
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
+
+  const toggleMaximize = () => {
+    setIsExpanded((prev) => !prev);
+    setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 50);
+  };
+
+  const bottomTabs: Array<{ id: ActiveBottomTab; label: string; badge?: string; hasDot?: boolean }> = [
+    { id: 'terminal', label: 'Terminal' },
+    { id: 'run', label: 'Run', hasDot: isRunning },
+    { id: 'debug', label: 'Debug', hasDot: debugStatus !== 'idle' },
+    { id: 'git', label: 'Git' },
+    { id: 'problems', label: 'Problems', badge: problemCount > 0 ? String(problemCount) : undefined },
+    { id: 'tests', label: 'Tests' },
+    { id: 'database', label: 'Database' },
+  ];
+
+  return (
+    <div
+      style={{
+        display: bottomWindowOpen ? 'flex' : 'none',
+        height: isExpanded ? '85vh' : `${height}px`,
+      }}
+      className="border-t border-jb-border bg-jb-bg flex-col z-20 shrink-0 relative"
+    >
+      {/* TOP RESIZER DRAG HANDLE */}
+      <div
+        onMouseDown={startResize}
+        onDoubleClick={toggleMaximize}
+        className="h-1.5 w-full cursor-row-resize hover:bg-jb-blue/80 active:bg-jb-blue z-40 transition-colors shrink-0 select-none absolute top-0 left-0"
+        title="Drag to resize / Double click to maximize"
+      />
+
+      {/* TABS HEADER */}
+      <div className="h-8 bg-jb-sidebar border-b border-jb-border flex items-center justify-between px-2 select-none shrink-0 mt-0.5">
+        <div className="flex items-center h-full">
+          {bottomTabs.map((tab) => {
+            const isActive = activeBottomTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveBottomTab(tab.id)}
+                className={`h-full px-3 text-[12px] flex items-center gap-1.5 border-r border-jb-border transition-colors relative ${
+                  isActive
+                    ? 'bg-jb-bg text-white font-medium'
+                    : 'text-jb-textMuted hover:bg-[#323438] hover:text-jb-text'
+                }`}
+              >
+                {isActive && (
+                  <div className="absolute top-0 left-0 right-0 h-[2px] bg-jb-blue" />
+                )}
+                <span>{tab.label}</span>
+                {tab.badge && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-jb-red/20 text-jb-red text-[10px] font-bold">
+                    {tab.badge}
+                  </span>
+                )}
+                {tab.hasDot && (
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      tab.id === 'debug' && debugStatus === 'stopped'
+                        ? 'bg-jb-amber'
+                        : 'bg-jb-green animate-pulse'
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* RIGHT CONTROLS: EXPAND, CLOSE */}
+        <div className="flex items-center gap-1 text-jb-textDim">
+          <button
+            onClick={toggleMaximize}
+            className="p-1 hover:bg-jb-hover hover:text-white rounded"
+            title={isExpanded ? 'Restore' : 'Maximize'}
+          >
+            {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            onClick={() => setBottomWindowOpen(false)}
+            className="p-1 hover:bg-jb-hover hover:text-white rounded"
+            title="Close Tool Window"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* ACTIVE CONTENT */}
+      <div className="flex-1 overflow-hidden relative">
+        <div className={activeBottomTab === 'terminal' ? 'h-full' : 'hidden'}>
+          <ErrorBoundary><TerminalView key={workspacePath} /></ErrorBoundary>
+        </div>
+        {activeBottomTab === 'run' && <RunConsoleView />}
+        {activeBottomTab === 'debug' && <DebugView />}
+        {activeBottomTab === 'git' && <GitLogView />}
+        {activeBottomTab === 'problems' && <ProblemsView />}
+        {activeBottomTab === 'tests' && <ErrorBoundary><TestRunnerView /></ErrorBoundary>}
+        {activeBottomTab === 'database' && <ErrorBoundary><DatabaseView /></ErrorBoundary>}
+      </div>
+    </div>
+  );
+};
