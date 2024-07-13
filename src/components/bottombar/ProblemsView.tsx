@@ -398,3 +398,403 @@ export const ProblemsView: React.FC = () => {
           ed.setPosition({ lineNumber: p.line, column: p.col });
           ed.focus();
           setTimeout(() => {
+            try {
+              ed.getAction('editor.action.quickFix')?.run() ||
+                ed.trigger('problems', 'editor.action.quickFix', null);
+            } catch {}
+          }, 120);
+        }
+      }, 150);
+    },
+    [openFile]
+  );
+
+  const handleCopyMessage = useCallback(
+    async (p: DiagnosticProblem) => {
+      try {
+        await navigator.clipboard.writeText(p.message);
+        notify?.('Problem description copied to clipboard', 2500);
+      } catch (err) {
+        console.warn('Failed to copy', err);
+      }
+    },
+    [notify]
+  );
+
+  const handleCopyLocation = useCallback(
+    async (p: DiagnosticProblem) => {
+      try {
+        const loc = `${p.filePath || p.fileName}:${p.line}:${p.col}`;
+        await navigator.clipboard.writeText(loc);
+        notify?.(`Copied location: ${p.fileName}:${p.line}`, 2500);
+      } catch (err) {
+        console.warn('Failed to copy', err);
+      }
+    },
+    [notify]
+  );
+
+  const handleCopyFilePath = useCallback(
+    async (filePath: string) => {
+      try {
+        await navigator.clipboard.writeText(filePath);
+        notify?.('File path copied to clipboard', 2500);
+      } catch (err) {
+        console.warn('Failed to copy', err);
+      }
+    },
+    [notify]
+  );
+
+  const handleCopyFileProblems = useCallback(
+    async (group: FileProblemGroup) => {
+      try {
+        const text = group.problems
+          .map((p) => `[${p.severity.toUpperCase()}] ${p.message} (${p.fileName}:${p.line}:${p.col})`)
+          .join('\n');
+        await navigator.clipboard.writeText(text);
+        notify?.(`Copied ${group.problems.length} problems for ${group.fileName}`, 2500);
+      } catch (err) {
+        console.warn('Failed to copy', err);
+      }
+    },
+    [notify]
+  );
+
+  const toggleCollapse = useCallback((key: string) => {
+    setCollapsedFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const collapseAll = useCallback(() => {
+    const allKeys = new Set(fileGroups.map((g) => g.filePath || g.key));
+    setCollapsedFiles(allKeys);
+  }, [fileGroups]);
+
+  const expandAll = useCallback(() => {
+    setCollapsedFiles(new Set());
+  }, []);
+
+  // Keyboard navigation inside Problems view
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'c' && (e.ctrlKey || e.metaKey)) {
+      if (selectedProblem) {
+        e.preventDefault();
+        void handleCopyMessage(selectedProblem);
+      }
+    } else if (e.key === 'Enter' && e.altKey) {
+      if (selectedProblem) {
+        e.preventDefault();
+        void handleShowQuickFixes(selectedProblem);
+      }
+    } else if (e.key === 'F4' || e.key === 'Enter') {
+      if (selectedProblem) {
+        e.preventDefault();
+        void handleProblemClick(selectedProblem);
+      }
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!flatVisibleProblems.length) return;
+      const curIdx = flatVisibleProblems.findIndex((p) => p.id === selectedId);
+      const nextIdx = curIdx < flatVisibleProblems.length - 1 ? curIdx + 1 : 0;
+      setSelectedId(flatVisibleProblems[nextIdx].id);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!flatVisibleProblems.length) return;
+      const curIdx = flatVisibleProblems.findIndex((p) => p.id === selectedId);
+      const prevIdx = curIdx > 0 ? curIdx - 1 : flatVisibleProblems.length - 1;
+      setSelectedId(flatVisibleProblems[prevIdx].id);
+    }
+  };
+
+  const handleProblemContextMenu = (e: React.MouseEvent, p: DiagnosticProblem) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedId(p.id);
+    setContextMenu({ x: e.clientX, y: e.clientY, problem: p });
+  };
+
+  const handleFileContextMenu = (e: React.MouseEvent, group: FileProblemGroup) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ x: e.clientX, y: e.clientY, fileGroup: group });
+  };
+
+  return (
+    <div
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      className="h-full w-full bg-jb-bg flex flex-col text-[12px] select-none font-sans overflow-hidden focus:outline-none"
+    >
+      {/* 1. TOP TOOLBAR (VSCode / IntelliJ style) */}
+      <div className="h-8 px-2.5 bg-jb-panel/60 border-b border-jb-border flex items-center justify-between gap-2 shrink-0 select-none text-[11.5px]">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          {/* Filter Input */}
+          <div className="relative flex-1 max-w-xs">
+            <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-jb-textDim pointer-events-none" />
+            <input
+              type="text"
+              value={searchFilter}
+              onChange={(e) => setSearchFilter(e.target.value)}
+              placeholder="Filter problems (text, file, :line)..."
+              className="w-full bg-jb-bg border border-jb-border/70 rounded pl-7 pr-6 py-0.5 text-[11.5px] text-jb-text placeholder:text-jb-textDim/60 focus:outline-none focus:border-jb-blue"
+            />
+            {searchFilter && (
+              <button
+                onClick={() => setSearchFilter('')}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-jb-textDim hover:text-white"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          {/* Severity Chips */}
+          <button
+            onClick={() => setSeverityFilter((s) => (s === 'errors' ? 'all' : 'errors'))}
+            className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+              severityFilter === 'errors'
+                ? 'bg-jb-red/20 text-jb-red border border-jb-red/40'
+                : totalErrors > 0
+                  ? 'text-jb-textMuted hover:text-jb-red hover:bg-jb-hover'
+                  : 'text-jb-textDim/40 cursor-default'
+            }`}
+            title="Filter errors"
+          >
+            <AlertCircle className="w-3.5 h-3.5 text-jb-red" />
+            <span>
+              {totalErrors} {totalErrors === 1 ? 'Error' : 'Errors'}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setSeverityFilter((s) => (s === 'warnings' ? 'all' : 'warnings'))}
+            className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+              severityFilter === 'warnings'
+                ? 'bg-jb-amber/20 text-jb-amber border border-jb-amber/40'
+                : totalWarnings > 0
+                  ? 'text-jb-textMuted hover:text-jb-amber hover:bg-jb-hover'
+                  : 'text-jb-textDim/40 cursor-default'
+            }`}
+            title="Filter warnings"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-jb-amber" />
+            <span>
+              {totalWarnings} {totalWarnings === 1 ? 'Warning' : 'Warnings'}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setCurrentFileOnly((v) => !v)}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+              currentFileOnly
+                ? 'bg-jb-blue/20 text-jb-blue border-jb-blue/40'
+                : 'text-jb-textMuted border-transparent hover:bg-jb-hover hover:text-white'
+            }`}
+            title={currentFileOnly ? 'Showing current file only' : 'Filter by current file'}
+          >
+            Current File
+          </button>
+        </div>
+
+        {/* Tree controls */}
+        <div className="flex items-center gap-1 text-jb-textDim">
+          <button
+            onClick={collapseAll}
+            className="p-1 rounded hover:text-white hover:bg-jb-hover transition-colors"
+            title="Collapse All"
+          >
+            <ChevronsDownUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={expandAll}
+            className="p-1 rounded hover:text-white hover:bg-jb-hover transition-colors"
+            title="Expand All"
+          >
+            <ChevronsUpDown className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* 2. PROBLEMS TREE CONTENT */}
+      {problems.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-jb-textDim">
+          <CheckCircle2 className="w-8 h-8 text-jb-green mb-2 opacity-85" />
+          <span className="text-[13px] font-medium text-white mb-0.5">No problems found</span>
+          <span className="text-[11.5px] text-jb-textDim">Syntax and language server diagnostics will appear here</span>
+        </div>
+      ) : fileGroups.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-jb-textDim">
+          <Search className="w-7 h-7 text-jb-textDim mb-2 opacity-60" />
+          <span className="text-[13px] font-medium text-white mb-1">No problems match the current filter</span>
+          <button
+            onClick={() => {
+              setSearchFilter('');
+              setSeverityFilter('all');
+              setCurrentFileOnly(false);
+            }}
+            className="px-2.5 py-1 text-[11.5px] bg-jb-panel hover:bg-jb-hover border border-jb-border rounded text-jb-blue transition-colors mt-1"
+          >
+            Reset Filters
+          </button>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-1.5 space-y-1">
+          {fileGroups.map((group) => {
+            const isCollapsed = collapsedFiles.has(group.filePath || group.key);
+            return (
+              <div key={group.key} className="space-y-0.5">
+                {/* File Header Row (matches Screenshot 1) */}
+                <div
+                  onClick={() => toggleCollapse(group.filePath || group.key)}
+                  onContextMenu={(e) => handleFileContextMenu(e, group)}
+                  className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-jb-hover/80 cursor-pointer select-none group text-[12px] transition-colors"
+                >
+                  <span className="text-jb-textDim group-hover:text-white p-0.5 -ml-1">
+                    {isCollapsed ? (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </span>
+                  <div className="shrink-0 flex items-center justify-center">
+                    {getFileIcon(group.fileName, false, false, undefined, group.filePath)}
+                  </div>
+                  <span className="font-semibold text-white text-[12px] tracking-tight group-hover:text-jb-blue transition-colors">
+                    {group.fileName}
+                  </span>
+                  {group.directoryPath && (
+                    <span
+                      className="text-jb-textDim text-[11px] truncate font-sans ml-1.5 max-w-[600px]"
+                      title={group.directoryPath}
+                    >
+                      {group.directoryPath}
+                    </span>
+                  )}
+                  <div className="ml-auto shrink-0 flex items-center gap-1.5 pl-2">
+                    <span className="text-[11px] text-jb-textDim font-sans">
+                      {group.problems.length} {group.problems.length === 1 ? 'problem' : 'problems'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Problem Items Nested Under File */}
+                {!isCollapsed && (
+                  <div className="space-y-0.5">
+                    {group.problems.map((p) => {
+                      const isSelected = selectedId === p.id;
+                      return (
+                        <div
+                          key={p.id}
+                          onClick={() => handleProblemClick(p)}
+                          onContextMenu={(e) => handleProblemContextMenu(e, p)}
+                          className={`flex items-start gap-2 pl-7 pr-3 py-1 rounded cursor-pointer transition-colors text-[12px] group leading-tight select-none ${
+                            isSelected
+                              ? 'bg-jb-active text-white'
+                              : 'hover:bg-jb-hover text-jb-text'
+                          }`}
+                        >
+                          {p.severity === 'error' ? (
+                            <AlertCircle className="w-3.5 h-3.5 text-jb-red shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertTriangle className="w-3.5 h-3.5 text-jb-amber shrink-0 mt-0.5" />
+                          )}
+                          <span className="truncate flex-1 min-w-0 group-hover:text-white" title={p.message}>
+                            {p.message}
+                          </span>
+                          <span className="text-jb-textDim font-mono text-[11px] shrink-0 ml-1.5 group-hover:text-jb-textMuted">
+                            :{p.line}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 3. CONTEXT MENU PORTAL (matches Screenshot 1) */}
+      {contextMenu &&
+        createPortal(
+          <div
+            data-ctx-menu
+            className="fixed z-[9999] min-w-[220px] bg-jb-menu border border-jb-border rounded-md shadow-2xl py-1 text-[12px] font-sans select-none animate-in fade-in zoom-in-95 duration-75"
+            style={{
+              left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 240)),
+              top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 200)),
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {contextMenu.problem ? (
+              <>
+                <button
+                  onClick={() => {
+                    const prob = contextMenu.problem!;
+                    setContextMenu(null);
+                    void handleShowQuickFixes(prob);
+                  }}
+                  className="w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-jb-selection hover:text-white group transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <Lightbulb className="w-3.5 h-3.5 text-jb-amber group-hover:text-white" />
+                    <span className="text-jb-text group-hover:text-white font-medium">Show Quick-Fixes</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-jb-textDim group-hover:text-white/80">Alt+Enter</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const prob = contextMenu.problem!;
+                    setContextMenu(null);
+                    void handleCopyMessage(prob);
+                  }}
+                  className="w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-jb-selection hover:text-white group transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <Copy className="w-3.5 h-3.5 text-jb-textDim group-hover:text-white" />
+                    <span className="text-jb-text group-hover:text-white font-medium">Copy Problem Description</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-jb-textDim group-hover:text-white/80">Ctrl+C</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const prob = contextMenu.problem!;
+                    setContextMenu(null);
+                    void handleProblemClick(prob);
+                  }}
+                  className="w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-jb-selection hover:text-white group transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <ExternalLink className="w-3.5 h-3.5 text-jb-textDim group-hover:text-white" />
+                    <span className="text-jb-text group-hover:text-white font-medium">Jump to Source</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-jb-textDim group-hover:text-white/80">F4</span>
+                </button>
+
+                <div className="my-1 border-t border-jb-border/60" />
+
+                <button
+                  onClick={() => {
+                    const prob = contextMenu.problem!;
+                    setContextMenu(null);
+                    void handleCopyLocation(prob);
+                  }}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-jb-selection hover:text-white text-jb-text group transition-colors"
+                >
+                  <Copy className="w-3.5 h-3.5 text-jb-textDim group-hover:text-white" />
+                  <span className="group-hover:text-white">Copy Location</span>
+                </button>
+              </>
+            ) : contextMenu.fileGroup ? (
+              <>
+                <button
+                  onClick={() => {
+                    const grp = contextMenu.fileGroup!;
