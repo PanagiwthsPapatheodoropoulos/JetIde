@@ -798,3 +798,62 @@ export const ProblemsView: React.FC = () => {
                 <button
                   onClick={() => {
                     const grp = contextMenu.fileGroup!;
+                    setContextMenu(null);
+                    void handleCopyFilePath(grp.filePath);
+                  }}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-jb-selection hover:text-white text-jb-text group transition-colors"
+                >
+                  <Copy className="w-3.5 h-3.5 text-jb-textDim group-hover:text-white" />
+                  <span className="group-hover:text-white">Copy File Path</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const grp = contextMenu.fileGroup!;
+                    setContextMenu(null);
+                    if (grp.problems[0]) void handleProblemClick(grp.problems[0]);
+                    else if (grp.filePath) void openFile(grp.filePath, grp.fileName);
+                  }}
+                  className="w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-jb-selection hover:text-white text-jb-text group transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <ExternalLink className="w-3.5 h-3.5 text-jb-textDim group-hover:text-white" />
+                    <span className="group-hover:text-white">Open File</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-jb-textDim group-hover:text-white/80">Enter</span>
+                </button>
+
+                <div className="my-1 border-t border-jb-border/60" />
+
+                <button
+                  onClick={() => {
+                    const grp = contextMenu.fileGroup!;
+                    setContextMenu(null);
+                    void handleCopyFileProblems(grp);
+                  }}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-jb-selection hover:text-white text-jb-text group transition-colors"
+                >
+                  <Copy className="w-3.5 h-3.5 text-jb-textDim group-hover:text-white" />
+                  <span className="group-hover:text-white">Copy All Problems in File</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const grp = contextMenu.fileGroup!;
+                    setContextMenu(null);
+                    toggleCollapse(grp.filePath || grp.key);
+                  }}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-jb-selection hover:text-white text-jb-text group transition-colors"
+                >
+                  <span className="group-hover:text-white">
+                    {collapsedFiles.has(contextMenu.fileGroup.filePath || contextMenu.fileGroup.key) ? 'Expand Group' : 'Collapse Group'}
+                  </span>
+                </button>
+              </>
+            ) : null}
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};
