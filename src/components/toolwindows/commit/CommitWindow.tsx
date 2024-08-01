@@ -398,3 +398,243 @@ export const CommitWindow: React.FC = () => {
               <div
                 onClick={(e) => {
                   e.stopPropagation();
+                  toggleGroup(changes);
+                }}
+                className="cursor-pointer flex items-center"
+              >
+                {changesCheckState === 'all' && <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />}
+                {changesCheckState === 'some' && <MinusSquare className="w-3.5 h-3.5 text-jb-blue" />}
+                {changesCheckState === 'none' && <Square className="w-3.5 h-3.5 text-jb-textDim" />}
+              </div>
+              <span className="tracking-wide">Changes ({changes.length})</span>
+            </div>
+          </div>
+
+          {isChangesOpen && (
+            <div className="pl-4 mt-0.5 space-y-0.5">
+              {changes.length === 0 ? (
+                <div className="text-[11px] text-jb-textDim py-1 px-2 italic">
+                  No tracked changes
+                </div>
+              ) : (
+                changes.map((file) => renderFileRow(file, false))
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 2. UNVERSIONED FILES CHANGELIST */}
+        <div>
+          <div
+            className="flex items-center justify-between py-1 px-1.5 hover:bg-jb-hover/60 rounded cursor-pointer text-[12px] font-semibold text-jb-text"
+            onClick={() => setIsUnversionedOpen(!isUnversionedOpen)}
+          >
+            <div className="flex items-center gap-1.5">
+              {isUnversionedOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 text-jb-textDim" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-jb-textDim" />
+              )}
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleGroup(unversioned);
+                }}
+                className="cursor-pointer flex items-center"
+              >
+                {unversionedCheckState === 'all' && <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />}
+                {unversionedCheckState === 'some' && <MinusSquare className="w-3.5 h-3.5 text-jb-blue" />}
+                {unversionedCheckState === 'none' && <Square className="w-3.5 h-3.5 text-jb-textDim" />}
+              </div>
+              <span className="tracking-wide text-[#73C991]">Unversioned Files ({unversioned.length})</span>
+            </div>
+          </div>
+
+          {isUnversionedOpen && (
+            <div className="pl-4 mt-0.5 space-y-0.5">
+              {unversioned.length === 0 ? (
+                <div className="text-[11px] text-jb-textDim py-1 px-2 italic">
+                  No unversioned files
+                </div>
+              ) : (
+                unversioned.map((file) => renderFileRow(file, true))
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* COMMIT MESSAGE & ACTIONS */}
+      <div className="p-2 border-t border-jb-border bg-jb-sidebar flex flex-col gap-2 shrink-0">
+        <textarea
+          rows={3}
+          placeholder="Commit message"
+          value={commitMsg}
+          onChange={(e) => setCommitMsg(e.target.value)}
+          className="w-full bg-jb-bg border border-jb-border rounded p-2 text-white text-[12px] outline-none focus:border-jb-blue resize-none placeholder:text-jb-textDim"
+        />
+
+        <div className="flex items-center justify-between text-[11px] text-jb-textDim">
+          <label className="flex items-center gap-1 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={amend}
+              onChange={(e) => onAmendToggle(e.target.checked)}
+              className="accent-jb-blue"
+            />
+            <span>Amend</span>
+          </label>
+          <span className="text-[11px] text-jb-textDim">
+            {selectedFiles.size} of {changes.length + unversioned.length} selected
+          </span>
+        </div>
+
+        {commitMsg.split('\n')[0].length > 72 && (
+          <div className="text-[10.5px] text-jb-amber flex items-center gap-1">
+            <AlertTriangle className="w-3 h-3" />
+            <span>Commit subject line exceeds 72 characters ({commitMsg.split('\n')[0].length})</span>
+          </div>
+        )}
+
+        <div className="flex gap-2">
+          <button
+            onClick={() => handleCommit(false)}
+            disabled={(!commitMsg.trim() && !amend) || (selectedFiles.size === 0 && !amend)}
+            className="flex-1 py-1.5 bg-jb-blue hover:bg-blue-600 disabled:opacity-40 text-white rounded font-medium text-[12px] transition-colors shadow-sm"
+          >
+            Commit
+          </button>
+          <button
+            onClick={() => handleCommit(true)}
+            disabled={(!commitMsg.trim() && !amend) || (selectedFiles.size === 0 && !amend)}
+            className="flex-1 py-1.5 bg-[#2A3E66] hover:bg-[#344E80] disabled:opacity-40 text-white rounded font-medium text-[12px] transition-colors shadow-sm"
+          >
+            Commit & Push
+          </button>
+        </div>
+      </div>
+
+      {/* CONTEXT MENU (Rendered via Portal to eliminate stacking / clipping) */}
+      {contextMenu &&
+        createPortal(
+          <div
+            data-ctx-menu
+            className="fixed bg-jb-menu border border-jb-border/90 shadow-2xl rounded py-1 min-w-[220px] max-w-xs z-[9999] text-[12px] text-jb-text select-none animate-in fade-in zoom-in-95 duration-75"
+            style={{ top: contextMenu.y, left: contextMenu.x }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {contextMenu.isUnversioned && (
+              <button
+                onClick={async () => {
+                  await addToVcs(contextMenu.file);
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between whitespace-nowrap"
+              >
+                <span className="flex items-center gap-2">
+                  <Plus className="w-3.5 h-3.5 text-jb-green" />
+                  Add to VCS
+                </span>
+                <span className="text-[10px] text-jb-textDim ml-4">Ctrl+Alt+A</span>
+              </button>
+            )}
+
+            <button
+              onClick={() => {
+                const targets = selectedFiles.has(contextMenu.file) && selectedFiles.size > 1
+                  ? Array.from(selectedFiles)
+                  : [contextMenu.file];
+                openRollbackModal(targets);
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between whitespace-nowrap"
+            >
+              <span className="flex items-center gap-2">
+                <Undo2 className="w-3.5 h-3.5 text-jb-amber" />
+                Rollback...
+              </span>
+              <span className="text-[10px] text-jb-textDim ml-4">Ctrl+Alt+Z</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setDiffFile(contextMenu.file);
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between whitespace-nowrap"
+            >
+              <span className="flex items-center gap-2">
+                <GitCompare className="w-3.5 h-3.5 text-jb-blue" />
+                Show Diff
+              </span>
+              <span className="text-[10px] text-jb-textDim ml-4">Ctrl+D</span>
+            </button>
+
+            <button
+              onClick={async () => {
+                const fullPath = getFullPath(contextMenu.file);
+                const fileName = contextMenu.file.split(/[\\/]/).pop() || contextMenu.file;
+                await openFile(fullPath, fileName);
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between whitespace-nowrap"
+            >
+              <span className="flex items-center gap-2">
+                <ExternalLink className="w-3.5 h-3.5 text-jb-textDim" />
+                Jump to Source
+              </span>
+              <span className="text-[10px] text-jb-textDim ml-4">F4</span>
+            </button>
+
+            <button
+              onClick={() => {
+                const fullPath = getFullPath(contextMenu.file);
+                const dir = contextMenu.file.includes('/') || contextMenu.file.includes('\\')
+                  ? fullPath.substring(0, Math.max(fullPath.lastIndexOf('/'), fullPath.lastIndexOf('\\')))
+                  : (workspacePath || '');
+                window.dispatchEvent(new CustomEvent('jetide:open-terminal', { detail: { cwd: dir } }));
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center gap-2 whitespace-nowrap"
+            >
+              <Terminal className="w-3.5 h-3.5 text-jb-textDim" />
+              <span>Open in Terminal</span>
+            </button>
+
+            <div className="h-px bg-jb-border/60 my-1" />
+
+            <button
+              onClick={async () => {
+                const fullPath = getFullPath(contextMenu.file);
+                setContextMenu(null);
+                if (window.confirm(`Permanently delete '${contextMenu.file}'? This cannot be undone.`)) {
+                  await deleteFileAndTabs(fullPath);
+                  setFocusedFile(null);
+                }
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-red-700 hover:text-white text-[#E5534B] flex items-center justify-between whitespace-nowrap"
+            >
+              <span className="flex items-center gap-2">
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete...
+              </span>
+              <span className="text-[10px] text-jb-textDim ml-4">Del</span>
+            </button>
+          </div>,
+          document.body
+        )}
+
+      <ConflictResolverModal file={conflictFile} onClose={() => setConflictFile(null)} />
+
+      {/* DIFF MODAL */}
+      <DiffViewerModal
+        isOpen={!!diffFile}
+        onClose={() => setDiffFile(null)}
+        filePath={diffFile}
+        fileList={[...changes, ...unversioned]}
+        onNavigateFile={(newPath) => setDiffFile(newPath)}
+        refName="HEAD"
+      />
+    </div>
+  );
+};
