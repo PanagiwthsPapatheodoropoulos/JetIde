@@ -798,3 +798,403 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
     } catch (e) {
       console.error('Failed to resolve conflicts', e);
     }
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (editTimer.current) {
+        clearTimeout(editTimer.current);
+        editTimer.current = undefined;
+        if (pendingContent.current !== null) syncRef.current(pendingContent.current);
+        pendingContent.current = null;
+      }
+      appliedRef.current = [];
+      setUndoActions([]);
+      setDiffReady(false);
+      decorationsRef.current = null;
+      setChanges([]);
+      setWrapNotice(null);
+      setPendingWrapDirection(0);
+      setGutterActions([]);
+      setConflictSegments([]);
+    }
+  }, [isOpen]);
+
+  if (!isOpen || !activeFile) return null;
+
+  const fileName = activeFile.split(/[\\/]/).pop() || activeFile;
+  const language = detectLanguage(fileName);
+  const isIdentical = existsInHead && !isLoading && diffReady && changes.length === 0;
+
+  const unresolvedConflictCount = conflictSegments.filter((s) => s.t === 'c' && !s.choice).length;
+  const totalConflictBlocks = conflictSegments.filter((s) => s.t === 'c').length;
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-6 z-[220] select-none font-sans"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-6xl h-[85vh] bg-jb-panel border border-jb-border rounded-lg shadow-2xl overflow-hidden flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* HEADER */}
+        <div className="h-10 bg-jb-sidebar border-b border-jb-border/80 px-4 flex items-center justify-between text-jb-text shrink-0">
+          {/* File Information */}
+          <div className="flex items-center gap-2 min-w-0">
+            {conflictMode ? (
+              <GitMerge className="w-4 h-4 text-jb-amber shrink-0" />
+            ) : (
+              <GitCommit className="w-4 h-4 text-jb-blue shrink-0" />
+            )}
+            <span className="font-semibold text-[13px] text-white shrink-0">
+              {conflictMode ? 'Resolve conflicts:' : `Compare with ${refName}:`}
+            </span>
+            <span className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-jb-bg border border-jb-border/70 text-[12px] shrink-0">
+              {getFileIcon(fileName)}
+              <span className="font-medium text-white">{fileName}</span>
+            </span>
+            <span className="text-[11px] text-jb-textDim truncate max-w-xs">{activeFile}</span>
+            {!existsInHead && (
+              <span className="flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-[#499c54]/20 text-[#629755] border border-[#499c54]/30 font-medium shrink-0">
+                <FilePlus className="w-3 h-3" />
+                Untracked / New
+              </span>
+            )}
+          </div>
+
+          {/* Navigation & Controls Cluster */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* 5 TOOLBAR NAVIGATION ICONS: ArrowUp, ArrowDown, Jump to Source, ArrowLeft, ArrowRight */}
+            <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-jb-bg border border-jb-border text-[11px]">
+              {/* 1. Arrow Up: Previous Change (Shift+F7) */}
+              <button
+                onClick={() => goToDifference(-1)}
+                disabled={conflictMode ? totalConflictBlocks === 0 : changes.length === 0}
+                className={`p-1 rounded transition-colors ${
+                  (conflictMode ? totalConflictBlocks === 0 : changes.length === 0)
+                    ? 'text-jb-textDim/30 cursor-not-allowed'
+                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
+                }`}
+                title={conflictMode ? 'Previous Conflict' : 'Previous Difference (Shift+F7)'}
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+
+              {/* 2. Arrow Down: Next Change (F7) */}
+              <button
+                onClick={() => goToDifference(1)}
+                disabled={conflictMode ? totalConflictBlocks === 0 : changes.length === 0}
+                className={`p-1 rounded transition-colors ${
+                  (conflictMode ? totalConflictBlocks === 0 : changes.length === 0)
+                    ? 'text-jb-textDim/30 cursor-not-allowed'
+                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
+                }`}
+                title={conflictMode ? 'Next Conflict' : 'Next Difference (F7)'}
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+              </button>
+
+              {/* 3. Jump to Source (F4) */}
+              <button
+                onClick={handleJumpToSource}
+                className="p-1 rounded text-jb-textDim hover:text-white hover:bg-jb-hover transition-colors"
+                title="Jump to Source (F4)"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="w-[1px] h-3.5 bg-jb-border/80 mx-0.5" />
+
+              {/* 4. Left Arrow: Previous File (Alt+Left) */}
+              <button
+                onClick={handlePrevFile}
+                disabled={effectiveFileList.length <= 1}
+                className={`p-1 rounded transition-colors ${
+                  effectiveFileList.length <= 1
+                    ? 'text-jb-textDim/30 cursor-not-allowed'
+                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
+                }`}
+                title="Previous File (Alt+Left)"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </button>
+
+              {/* 5. Right Arrow: Next File (Alt+Right) */}
+              <button
+                onClick={handleNextFile}
+                disabled={effectiveFileList.length <= 1}
+                className={`p-1 rounded transition-colors ${
+                  effectiveFileList.length <= 1
+                    ? 'text-jb-textDim/30 cursor-not-allowed'
+                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
+                }`}
+                title="Next File (Alt+Right)"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Counters Badge */}
+            <span className="text-[11px] text-jb-textDim font-medium select-none">
+              {conflictMode ? (
+                <span className="text-jb-amber">
+                  {unresolvedConflictCount} of {totalConflictBlocks} unresolved
+                </span>
+              ) : changes.length === 0 ? (
+                'No differences'
+              ) : (
+                `Diff ${Math.min(currentDiffIndex + 1, changes.length)} of ${changes.length}`
+              )}
+              {effectiveFileList.length > 1 && (
+                <span className="ml-1 text-jb-textDim">
+                  ({fileIndex + 1}/{effectiveFileList.length})
+                </span>
+              )}
+            </span>
+
+            {/* Mode switch if conflict markers exist */}
+            {conflictCount > 0 && (
+              <button
+                onClick={() => setForceViewMode((m) => (m === '3way' ? '2way' : '3way'))}
+                className="px-2 py-0.5 rounded text-[11px] font-medium bg-jb-bg border border-jb-border hover:bg-jb-hover text-jb-blue transition-colors"
+                title="Toggle between 3-way merge and side-by-side diff"
+              >
+                {conflictMode ? 'Show 2-Way Diff' : 'Show 3-Way Merge'}
+              </button>
+            )}
+
+            {/* Side-by-side vs Unified Toggle (2-way diff only) */}
+            {!conflictMode && (
+              <div className="flex items-center bg-jb-bg border border-jb-border rounded p-0.5 text-[11px]">
+                <button
+                  onClick={() => setSideBySide(true)}
+                  className={`px-2 py-0.5 rounded flex items-center gap-1 transition-colors ${
+                    sideBySide ? 'bg-jb-blue text-white' : 'text-jb-textDim hover:text-white'
+                  }`}
+                  title="Side by Side Diff"
+                >
+                  <Columns className="w-3 h-3" />
+                  <span>Side by Side</span>
+                </button>
+                <button
+                  onClick={() => setSideBySide(false)}
+                  className={`px-2 py-0.5 rounded flex items-center gap-1 transition-colors ${
+                    !sideBySide ? 'bg-jb-blue text-white' : 'text-jb-textDim hover:text-white'
+                  }`}
+                  title="Unified / Inline Diff"
+                >
+                  <Split className="w-3 h-3" />
+                  <span>Unified</span>
+                </button>
+              </div>
+            )}
+
+            {/* Blame Annotation Toggle (2-way diff only) */}
+            {!conflictMode && (
+              <button
+                onClick={() => setIsBlameAnnotated(!isBlameAnnotated)}
+                className={`px-2 py-1 rounded flex items-center gap-1.5 text-[11px] transition-colors ${
+                  isBlameAnnotated
+                    ? 'bg-jb-blue text-white'
+                    : 'text-jb-textDim hover:text-white bg-jb-bg border border-jb-border hover:bg-jb-hover'
+                }`}
+                title="Annotate with Git Blame"
+              >
+                <GitCommit className="w-3.5 h-3.5" />
+                <span>Annotate</span>
+              </button>
+            )}
+
+            <button
+              onClick={loadDiffData}
+              className="p-1 hover:bg-jb-hover rounded text-jb-textDim hover:text-white"
+              title="Reload Diff"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              onClick={onClose}
+              className="p-1 hover:bg-jb-hover rounded text-jb-textDim hover:text-white"
+              title="Close (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* 3-WAY CONFLICT MERGE VIEW */}
+        {conflictMode ? (
+          <div className="flex-1 h-full flex flex-col bg-jb-bg overflow-hidden font-sans">
+            {/* Subheader: Theirs | » | Result | « | Yours */}
+            <div className="h-7 bg-[#232529] border-b border-jb-border/60 flex items-center text-[11px] font-medium shrink-0">
+              <div className="w-[32%] px-3 flex items-center justify-between text-jb-blue">
+                <span className="truncate">
+                  {conflictSegments.find((s) => s.t === 'c')?.theirsLabel || 'Theirs (Incoming)'}
+                </span>
+                <span className="text-[10px] text-jb-textDim font-normal">Remote Revision</span>
+              </div>
+              <div className="w-[4%] flex justify-center text-jb-blue font-mono font-bold text-[12px]">»</div>
+              <div className="w-[28%] px-3 flex items-center justify-between text-white font-semibold border-x border-jb-border/60">
+                <span>Result</span>
+                <span className="text-[10px] text-jb-textDim font-normal font-mono">
+                  {unresolvedConflictCount === 0 ? '✓ All Resolved' : `${unresolvedConflictCount} Unresolved`}
+                </span>
+              </div>
+              <div className="w-[4%] flex justify-center text-jb-green font-mono font-bold text-[12px]">«</div>
+              <div className="w-[32%] px-3 flex items-center justify-between text-jb-green">
+                <span className="truncate">
+                  {conflictSegments.find((s) => s.t === 'c')?.oursLabel || 'Yours (Local)'}
+                </span>
+                <span className="text-[10px] text-jb-textDim font-normal">Your Version</span>
+              </div>
+            </div>
+
+            {/* Scrollable 3-pane Conflict Segments */}
+            <div className="flex-1 overflow-y-auto p-2 space-y-2 font-mono text-[12px]">
+              {conflictSegments.map((seg, idx) => {
+                if (seg.t === 'text') {
+                  return (
+                    <div
+                      key={idx}
+                      className="px-3 py-1 text-jb-textMuted bg-jb-bg/40 select-text whitespace-pre-wrap leading-5"
+                    >
+                      {seg.lines?.join('\n')}
+                    </div>
+                  );
+                }
+
+                const isChosenTheirs = seg.choice === 'theirs';
+                const isChosenOurs = seg.choice === 'ours';
+                const isChosenBoth = seg.choice === 'both';
+                const isUnresolved = !seg.choice;
+
+                return (
+                  <div
+                    key={idx}
+                    id={`conflict-block-${idx}`}
+                    className={`rounded border flex flex-row items-stretch transition-colors ${
+                      isUnresolved ? 'border-jb-amber/70 bg-jb-amber/5' : 'border-jb-green/60 bg-jb-green/5'
+                    }`}
+                  >
+                    {/* Left Pane: Theirs */}
+                    <div className="w-[32%] p-2.5 overflow-x-auto bg-jb-blue/5 border-r border-jb-border/60">
+                      <div className="flex items-center justify-between mb-1 text-[11px] text-jb-blue font-sans font-semibold">
+                        <span>{seg.theirsLabel || 'Theirs'}</span>
+                      </div>
+                      <pre className="text-jb-text whitespace-pre-wrap leading-5 text-[11.5px]">
+                        {seg.theirs?.join('\n')}
+                      </pre>
+                    </div>
+
+                    {/* Left Gutter: Arrow » into Result */}
+                    <div className="w-[4%] flex flex-col items-center justify-center p-1 border-r border-jb-border/60 bg-jb-panel/80">
+                      <button
+                        onClick={() => handleChooseConflict(idx, 'theirs')}
+                        className={`w-7 h-7 flex items-center justify-center rounded text-[13px] font-bold font-mono transition-transform hover:scale-110 active:scale-95 shadow cursor-pointer ${
+                          isChosenTheirs
+                            ? 'bg-jb-blue text-white ring-2 ring-jb-blue/40'
+                            : 'bg-[#2b2d30] text-jb-blue hover:bg-jb-blue hover:text-white border border-jb-blue/50'
+                        }`}
+                        title="Accept Theirs into Result (»)"
+                      >
+                        »
+                      </button>
+                    </div>
+
+                    {/* Middle Pane: Result */}
+                    <div className="w-[28%] p-2.5 overflow-x-auto bg-jb-bg flex flex-col justify-between">
+                      <div>
+                        <div className="flex items-center justify-between mb-1 font-sans text-[11px]">
+                          <span className="font-semibold text-white">Result</span>
+                          {isUnresolved ? (
+                            <span className="text-jb-amber font-medium">⚠ Not resolved</span>
+                          ) : (
+                            <span className="text-jb-green font-medium">
+                              ✓ {isChosenTheirs ? 'From Theirs' : isChosenOurs ? 'From Yours' : 'Both'}
+                            </span>
+                          )}
+                        </div>
+                        {isUnresolved ? (
+                          <div className="p-2 rounded bg-jb-amber/10 border border-dashed border-jb-amber/40 text-[11px] font-sans text-jb-amber text-center my-1">
+                            Click <strong>»</strong> or <strong>«</strong> to accept a change
+                          </div>
+                        ) : (
+                          <pre className="text-white whitespace-pre-wrap leading-5 text-[11.5px] font-mono">
+                            {isChosenTheirs
+                              ? seg.theirs?.join('\n')
+                              : isChosenOurs
+                              ? seg.ours?.join('\n')
+                              : [...(seg.ours || []), ...(seg.theirs || [])].join('\n')}
+                          </pre>
+                        )}
+                      </div>
+
+                      {/* Both option or reset */}
+                      <div className="mt-2 pt-1.5 border-t border-jb-border/40 flex items-center gap-1.5 font-sans text-[10.5px]">
+                        <button
+                          onClick={() => handleChooseConflict(idx, 'both')}
+                          className={`px-1.5 py-0.5 rounded border transition-colors ${
+                            isChosenBoth
+                              ? 'bg-jb-blue text-white border-jb-blue'
+                              : 'bg-jb-bg border-jb-border hover:bg-jb-hover text-jb-textDim hover:text-white'
+                          }`}
+                          title="Accept both changes (Yours + Theirs)"
+                        >
+                          Both
+                        </button>
+                        {!isUnresolved && (
+                          <button
+                            onClick={() => handleChooseConflict(idx, null)}
+                            className="ml-auto px-1.5 py-0.5 rounded text-jb-textDim hover:text-jb-red hover:bg-jb-hover text-[10.5px]"
+                            title="Reset conflict"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Right Gutter: Arrow « into Result */}
+                    <div className="w-[4%] flex flex-col items-center justify-center p-1 border-l border-jb-border/60 bg-jb-panel/80">
+                      <button
+                        onClick={() => handleChooseConflict(idx, 'ours')}
+                        className={`w-7 h-7 flex items-center justify-center rounded text-[13px] font-bold font-mono transition-transform hover:scale-110 active:scale-95 shadow cursor-pointer ${
+                          isChosenOurs
+                            ? 'bg-jb-green text-white ring-2 ring-jb-green/40'
+                            : 'bg-[#2b2d30] text-jb-green hover:bg-jb-green hover:text-white border border-jb-green/50'
+                        }`}
+                        title="Accept Yours into Result («)"
+                      >
+                        «
+                      </button>
+                    </div>
+
+                    {/* Right Pane: Yours */}
+                    <div className="w-[32%] p-2.5 overflow-x-auto bg-jb-green/5 border-l border-jb-border/60">
+                      <div className="flex items-center justify-between mb-1 text-[11px] text-jb-green font-sans font-semibold">
+                        <span>{seg.oursLabel || 'Yours'}</span>
+                      </div>
+                      <pre className="text-jb-text whitespace-pre-wrap leading-5 text-[11.5px]">
+                        {seg.ours?.join('\n')}
+                      </pre>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Bottom Bar: Quick Accept & Apply */}
+            <div className="h-11 bg-jb-sidebar border-t border-jb-border px-4 flex items-center justify-between shrink-0 text-[12px] font-sans">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleChooseAllConflicts('theirs')}
+                  className="px-2.5 py-1 rounded bg-jb-bg border border-jb-border hover:bg-jb-hover text-jb-text hover:text-white"
+                >
+                  Accept All Theirs (Left)
+                </button>
+                <button
+                  onClick={() => handleChooseAllConflicts('ours')}
+                  className="px-2.5 py-1 rounded bg-jb-bg border border-jb-border hover:bg-jb-hover text-jb-text hover:text-white"
+                >
