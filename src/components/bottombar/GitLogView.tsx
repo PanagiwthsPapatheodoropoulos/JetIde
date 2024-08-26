@@ -398,3 +398,142 @@ export const GitLogView: React.FC = () => {
               </div>
               <Dropdown label={branch ? branch.replace(/^refs\/(heads|remotes)\//, '') : 'Branch'} active={!!branch}>
                 {(close) => (
+                  <>
+                    <Opt on={() => { setBranch(''); close(); }} active={!branch}>All branches</Opt>
+                    <Opt on={() => { setBranch('HEAD'); close(); }} active={branch === 'HEAD'}>HEAD</Opt>
+                    {[...(gitBranches?.local ?? []), ...(gitBranches?.remote ?? [])].map((b) => <Opt key={b} on={() => { setBranch(b); close(); }} active={branch === b}>{b}</Opt>)}
+                  </>
+                )}
+              </Dropdown>
+              <Dropdown label={author || 'User'} active={!!author}>
+                {(close) => (
+                  <>
+                    <Opt on={() => { setAuthor(''); close(); }} active={!author}>All users</Opt>
+                    {meta.authors.map((a) => <Opt key={a} on={() => { setAuthor(a); close(); }} active={author === a}>{a}</Opt>)}
+                  </>
+                )}
+              </Dropdown>
+              <Dropdown label={RANGES.find((r) => r[0] === range)?.[1] && range ? RANGES.find((r) => r[0] === range)![1] : 'Date'} active={!!range}>
+                {(close) => RANGES.map(([id, label]) => <Opt key={id} on={() => { setRange(id); close(); }} active={range === id}>{label}</Opt>)}
+              </Dropdown>
+              <Dropdown label={paths.trim() ? 'Paths ●' : 'Paths'} active={!!paths.trim()}>
+                {() => (
+                  <div className="p-2 w-72">
+                    <div className="text-jb-textDim mb-1">Comma separated, relative to the repository</div>
+                    <input value={paths} onChange={(e) => setPaths(e.target.value)} placeholder="src/main, pom.xml" className="w-full bg-jb-bg border border-jb-border rounded px-2 py-1 text-white outline-none focus:border-jb-blue" />
+                  </div>
+                )}
+              </Dropdown>
+              {historyFile && (
+                <button onClick={() => setHistoryFile(null)} className="px-2 py-0.5 rounded bg-jb-blue/20 text-jb-blue text-[11px] truncate max-w-[200px]" title="Show all commits">
+                  History: {historyFile.split(/[\\/]/).pop()} ✕
+                </button>
+              )}
+              <button onClick={() => refreshGit()} className={`${tbBtn} ml-auto`} title="Refresh"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /></button>
+            </div>
+
+            <div ref={vlist.ref} className="flex-1 overflow-y-auto">
+              {commits.length === 0 && <div className="p-4 text-center text-jb-textDim">{loading ? 'Loading…' : 'No commits found'}</div>}
+              {vlist.padTop > 0 && <div style={{ height: vlist.padTop }} />}
+              {commits.slice(vlist.start, vlist.end).map((c, k) => { const i = vlist.start + k; return (
+                <div
+                  key={c.hash}
+                  onClick={() => setSel(c.hash)}
+                  onContextMenu={(e) => { e.preventDefault(); setSel(c.hash); setCtx({ x: Math.min(e.clientX, window.innerWidth - 230), y: Math.min(e.clientY, window.innerHeight - 330), hash: c.hash }); }}
+                  style={{ height: ROW_H }}
+                  className={`flex items-center cursor-pointer pr-3 ${sel === c.hash ? 'bg-jb-active text-white' : 'hover:bg-jb-hover text-jb-text'}`}
+                >
+                  {graph && <GraphCell row={graph[i]} hash={c.hash} lanes={laneCount} />}
+                  <span className={`truncate min-w-0 ${graph ? '' : 'pl-3'}`} title={c.message}>{c.message}</span>
+                  <span className="flex gap-1 ml-2 shrink-0">
+                    {badges(c.refs).map((b) => <span key={b.text} className={`px-1.5 rounded text-[11px] ${b.cls}`}>{b.text}</span>)}
+                  </span>
+                  <span className="flex-1" />
+                  <span className="w-48 truncate font-semibold text-jb-text">{c.author}</span>
+                  <span className="w-40 text-right text-jb-textDim shrink-0">{fmtDate(c.iso, c.date)}</span>
+                </div>
+              ); })}
+              {vlist.padBottom > 0 && <div style={{ height: vlist.padBottom }} />}
+              {more && !loading && <button onClick={loadMore} className="w-full py-1.5 text-[11.5px] text-jb-blue hover:bg-jb-hover">Load more commits</button>}
+            </div>
+          </div>
+
+          {/* details */}
+          <div className="w-80 border-l border-jb-border bg-jb-panel overflow-y-auto shrink-0 flex flex-col">
+            {!selected ? (
+              <div className="flex-1 flex items-center justify-center text-jb-textDim">Select commit to view changes</div>
+            ) : (
+              <div className="p-3">
+                <div className="text-[13px] font-semibold text-white mb-2 break-words">{selected.message}</div>
+                <div className="text-[11.5px] text-jb-textDim space-y-0.5 mb-3">
+                  <div>{selected.author}{selected.email ? ` <${selected.email}>` : ''}</div>
+                  <div>{fmtDate(selected.iso, selected.date)}</div>
+                  <div className="font-mono text-jb-amber">{selected.hash}</div>
+                </div>
+                <div className="text-[11px] uppercase text-jb-textDim border-t border-jb-border pt-2 mb-1 flex justify-between"><span>Changes</span><span className="normal-case">{details?.stat}</span></div>
+                {(details?.files ?? []).map((f, i) => (
+                  <div key={i} className="group flex items-center gap-2 px-1.5 py-1 rounded hover:bg-jb-hover cursor-pointer"
+                    onClick={() => openFile(joinPath(repo, f.path), f.path.split(/[\\/]/).pop() || f.path)}
+                    onDoubleClick={(e) => { e.stopPropagation(); setDiffFile(f.path); }}>
+                    <span className={`text-[10px] font-bold ${f.status === 'A' ? 'text-jb-green' : f.status === 'D' ? 'text-jb-red' : 'text-jb-blue'}`}>{f.status}</span>
+                    <span className="truncate flex-1" title={f.path}>{f.path}</span>
+                    <button className="opacity-0 group-hover:opacity-100 text-jb-blue" title="Show diff of this commit" onClick={(e) => { e.stopPropagation(); setDiffLocal(false); setDiffFile(f.path); }}><GitCompare className="w-3.5 h-3.5" /></button>
+                    <button className="opacity-0 group-hover:opacity-100 text-jb-amber text-[10px] font-semibold" title="Compare with local working copy" onClick={(e) => { e.stopPropagation(); setDiffLocal(true); setDiffFile(f.path); }}>vs Local</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <DiffViewerModal
+        isOpen={!!diffFile}
+        onClose={() => { setDiffFile(null); setDiffLocal(false); }}
+        filePath={diffFile}
+        fileList={details?.files.map((f) => f.path) || []}
+        onNavigateFile={(newPath) => setDiffFile(newPath)}
+        refName={diffLocal ? (sel || 'HEAD') : sel ? `${sel}^` : 'HEAD'}
+        rightRef={diffLocal ? undefined : sel || undefined}
+      />
+
+      {ctx && (() => {
+        const c = commits.find((x) => x.hash === ctx.hash);
+        const merge = (c?.parents?.length ?? 0) > 1;
+        const fire = (name: string, detail: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }));
+        const item = 'w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white';
+        return (
+          <div data-ctx-menu className="fixed z-[400] w-56 bg-jb-menu border border-jb-border rounded shadow-2xl py-1 text-[12px]" style={{ left: ctx.x, top: ctx.y }}>
+            <button className={item} onClick={() => { setCtx(null); void gitPost('Cherry-picking…', '/api/git/cherry-pick', { hash: ctx.hash, mainline: merge }, 'Cherry-picked ' + ctx.hash.slice(0, 7)); }}>Cherry-Pick</button>
+            <button className={item} onClick={() => { setCtx(null); void gitPost('Reverting…', '/api/git/cherry-pick', { hash: ctx.hash, action: 'revert', mainline: merge }, 'Reverted ' + ctx.hash.slice(0, 7)); }}>Revert Commit</button>
+            <div className="my-1 border-t border-jb-border/60" />
+            <button className={item} onClick={() => { setCtx(null); void gitPost('Checking out…', '/api/git/checkout', { branch: ctx.hash }, 'Checked out ' + ctx.hash.slice(0, 7)); }}>Checkout Revision</button>
+            <div className="my-1 border-t border-jb-border/60" />
+            <button className={item} onClick={async () => {
+              const h = ctx.hash; setCtx(null);
+              const n = (await promptDialog('New branch name:'))?.trim();
+              if (n) void gitPost('Creating branch…', '/api/git/create-branch', { branchName: n, from: h, checkout: true }, `Created ${n} at ${h.slice(0, 7)}`);
+            }}>New Branch from Here…</button>
+            <button className={item} onClick={async () => {
+              const h = ctx.hash; setCtx(null);
+              const n = (await promptDialog('Tag name:'))?.trim();
+              if (n) void gitPost('Tagging…', '/api/git/tag', { name: n, ref: h }, `Tagged ${h.slice(0, 7)} as ${n}`);
+            }}>New Tag Here…</button>
+            <button className={item} onClick={async () => {
+              const h = ctx.hash; setCtx(null);
+              const m = (await promptDialog('Reset current branch to this commit. Mode: soft, mixed, hard or keep', 'mixed'))?.trim().toLowerCase();
+              if (!m) return;
+              if (!['soft', 'mixed', 'hard', 'keep'].includes(m)) { window.alert('Mode must be soft, mixed, hard or keep'); return; }
+              if (m === 'hard' && !window.confirm(`Discard ALL local changes and move the branch to ${h.slice(0, 7)}? This cannot be undone.`)) return;
+              void gitPost('Resetting…', '/api/git/reset', { mode: m, to: h }, `Reset (${m}) to ${h.slice(0, 7)}`);
+            }}>Reset Current Branch to Here…</button>
+            <button className={`${item} disabled:opacity-40 disabled:hover:bg-transparent`} disabled={!(c?.parents?.length)} title={c?.parents?.length ? undefined : 'The root commit has no parent to rebase onto'}
+              onClick={() => { setCtx(null); fire('jetide:interactive-rebase', { onto: `${ctx.hash}^`, label: ctx.hash.slice(0, 7) }); }}>Interactively Rebase from Here…</button>
+            <div className="my-1 border-t border-jb-border/60" />
+            <button className={item} onClick={() => { void navigator.clipboard.writeText(ctx.hash); setCtx(null); }}>Copy Revision Number</button>
+          </div>
+        );
+      })()}
+    </div>
+  );
+};
