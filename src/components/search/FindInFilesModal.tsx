@@ -398,3 +398,367 @@ export const FindInFilesModal: React.FC<FindInFilesModalProps> = ({
     }
 
     for (let l = startLine; l <= endLine; l++) {
+      const isTarget = l === targetLine;
+      const text = allLines[l - 1] ?? '';
+      lines.push(
+        <div
+          key={l}
+          ref={isTarget ? activeLineRef : undefined}
+          className={`flex items-start text-[12px] font-mono leading-5 ${
+            isTarget
+              ? 'bg-[#253852]/75 border-l-2 border-jb-blue text-white'
+              : 'text-jb-text/85 hover:bg-white/5 border-l-2 border-transparent'
+          }`}
+        >
+          <span className={`w-12 shrink-0 text-right pr-3 select-none font-mono text-[11px] leading-5 ${
+            isTarget ? 'text-jb-blue font-bold' : 'text-jb-textDim/50'
+          }`}>
+            {l}
+          </span>
+          <span className="font-mono leading-5 flex-1 pr-4 overflow-x-hidden">
+            <HtmlLine html={colors?.lines[l - colors.from]} text={text} re={matcher} boxed={isTarget} />
+          </span>
+        </div>
+      );
+    }
+
+    if (endLine < allLines.length) {
+      lines.push(
+        <div key="below" className="text-jb-textDim/40 text-[10.5px] italic pl-14 py-0.5 select-none font-mono">
+          ... {allLines.length - endLine} lines below
+        </div>
+      );
+    }
+
+    return lines;
+  };
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-10 z-[200] select-none font-sans"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Find in Files"
+        className="w-[1020px] max-w-[95vw] h-[730px] max-h-[90vh] bg-jb-panel border border-jb-border rounded-lg shadow-2xl overflow-hidden flex flex-col font-sans animate-fade-in"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleKeyDown}
+      >
+        {/* HEADER BAR */}
+        <div className="h-10 bg-jb-sidebar border-b border-jb-border/80 px-3.5 flex items-center justify-between text-jb-text select-none shrink-0">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setMode('find')}
+              className={`px-3 py-1 rounded text-[12px] font-medium transition-colors ${
+                mode === 'find'
+                  ? 'bg-jb-bg text-white border border-jb-border/70 shadow-sm font-semibold'
+                  : 'text-jb-textDim hover:text-white hover:bg-jb-hover/60'
+              }`}
+            >
+              Find in Files
+            </button>
+            <button
+              onClick={() => setMode('replace')}
+              className={`px-3 py-1 rounded text-[12px] font-medium transition-colors ${
+                mode === 'replace'
+                  ? 'bg-jb-bg text-white border border-jb-border/70 shadow-sm font-semibold'
+                  : 'text-jb-textDim hover:text-white hover:bg-jb-hover/60'
+              }`}
+            >
+              Replace in Files
+            </button>
+            <span className="text-[11.5px] text-jb-textDim/80 ml-2">
+              {isLoading
+                ? 'Searching...'
+                : matches.length > 0
+                ? `${matches.length >= 250 ? '250+' : matches.length} matches in ${totalFiles} file${totalFiles === 1 ? '' : 's'}`
+                : query.trim()
+                ? 'No matches'
+                : ''}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 text-[11px] text-jb-textDim">
+            {/* File Mask Filter in header like IntelliJ */}
+            <div className="flex items-center gap-1.5 bg-jb-bg border border-jb-border/70 rounded px-2 py-0.5">
+              <span className="text-jb-textDim/70 text-[10.5px]">File mask:</span>
+              <input
+                type="text"
+                placeholder="*.ts, *.java, *.py"
+                value={fileMask}
+                onChange={(e) => setFileMask(e.target.value)}
+                className="bg-transparent border-none outline-none text-white text-[11px] w-28 placeholder:text-jb-textDim/40 font-mono"
+              />
+              {fileMask && (
+                <button onClick={() => setFileMask('')} className="text-jb-textDim hover:text-white">
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+            <button
+              onClick={onClose}
+              className="p-1 hover:bg-jb-hover rounded text-jb-textDim hover:text-white transition-colors"
+              title="Close (Esc)"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* CONTROLS AREA */}
+        <div className="p-3 bg-jb-panel border-b border-jb-border/80 flex flex-col gap-2 shrink-0">
+          {/* SEARCH INPUT ROW */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 flex items-center bg-jb-bg border border-jb-border/80 rounded-md px-3 py-1.5 focus-within:border-jb-blue focus-within:ring-1 focus-within:ring-jb-blue/40 transition-all">
+              <Search className="w-4 h-4 text-jb-textDim mr-2.5 shrink-0" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                placeholder="Search..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="w-full bg-transparent border-none outline-none text-white text-[13px] placeholder:text-jb-textDim/60 font-sans"
+              />
+              {query && (
+                <button
+                  onClick={() => setQuery('')}
+                  className="p-0.5 text-jb-textDim hover:text-white mr-1.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {/* TOGGLES: Match Case, Regex inside search box like VS Code / IntelliJ */}
+              <div className="flex items-center gap-1 border-l border-jb-border/60 pl-2 text-[11px]">
+                <button
+                  onClick={() => setIsCaseSensitive(!isCaseSensitive)}
+                  className={`px-1.5 py-0.5 rounded font-mono font-semibold transition-colors ${
+                    isCaseSensitive
+                      ? 'bg-jb-blue text-white shadow-sm'
+                      : 'text-jb-textDim hover:text-white hover:bg-white/10'
+                  }`}
+                  title="Match Case (Alt+C)"
+                >
+                  Cc
+                </button>
+                <button
+                  onClick={() => setIsRegex(!isRegex)}
+                  className={`px-1.5 py-0.5 rounded font-mono font-semibold transition-colors ${
+                    isRegex
+                      ? 'bg-jb-blue text-white shadow-sm'
+                      : 'text-jb-textDim hover:text-white hover:bg-white/10'
+                  }`}
+                  title="Regular Expression (Alt+R)"
+                >
+                  .*
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* REPLACE INPUT ROW (If Replace mode) */}
+          {mode === 'replace' && (
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 flex items-center bg-jb-bg border border-jb-border/80 rounded-md px-3 py-1.5 focus-within:border-jb-blue focus-within:ring-1 focus-within:ring-jb-blue/40 transition-all">
+                <Replace className="w-4 h-4 text-jb-textDim mr-2.5 shrink-0" />
+                <input
+                  type="text"
+                  placeholder="Replace with..."
+                  value={replacement}
+                  onChange={(e) => setReplacement(e.target.value)}
+                  className="w-full bg-transparent border-none outline-none text-white text-[13px] placeholder:text-jb-textDim/60 font-sans"
+                />
+              </div>
+
+              <button
+                onClick={handleReplaceAll}
+                disabled={!query.trim() || matches.length === 0 || isLoading}
+                className="px-3.5 py-1.5 bg-jb-blue hover:bg-blue-600 disabled:opacity-40 text-white rounded-md text-[12px] font-medium transition-colors shrink-0 shadow-sm"
+              >
+                Preview &amp; Replace ({matches.length >= 250 ? '250+' : matches.length})
+              </button>
+            </div>
+          )}
+
+          {/* SCOPE ROW (IntelliJ style tabs: In Project / Directory) */}
+          <div className="flex items-center justify-between text-[11px] text-jb-textDim pt-0.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setScopePath(null)}
+                className={`px-2.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                  !scopePath
+                    ? 'bg-jb-bg text-white border border-jb-border/80 shadow-sm font-semibold'
+                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover/60'
+                }`}
+              >
+                In Project
+              </button>
+              {scopePath && (
+                <span className="flex items-center gap-1 bg-jb-bg border border-jb-border/80 rounded px-2 py-0.5 text-[11px] font-semibold text-white shadow-sm">
+                  <span className="text-jb-blue font-bold">Directory:</span>
+                  <span className="max-w-[200px] truncate">{scopePath.split(/[\\/]/).pop()}</span>
+                  <button onClick={() => setScopePath(null)} className="hover:text-jb-red ml-1" title="Clear folder scope">
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              )}
+            </div>
+            {statusMessage && (
+              <span className="text-jb-green font-medium truncate ml-auto">
+                {statusMessage}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* MIDDLE SECTION: RESULTS LIST (Upper half, IntelliJ style) */}
+        <div ref={vlist.ref} role="listbox" aria-label="Search results" className="h-[250px] shrink-0 overflow-y-auto bg-jb-bg border-y border-jb-border/70 select-none">
+          {matches.length === 0 ? (
+            <div className="p-8 text-center text-jb-textDim text-[12.5px]">
+              {isLoading ? (
+                <div className="animate-pulse">Searching across workspace files...</div>
+              ) : query.trim() ? (
+                'No matches found'
+              ) : (
+                'Type a search term above'
+              )}
+            </div>
+          ) : (
+            <>
+            {vlist.padTop > 0 && <div style={{ height: vlist.padTop }} />}
+            {matches.slice(vlist.start, vlist.end).map((m, k) => {
+              const idx = vlist.start + k;
+              const isSelected = idx === selectedIndex;
+              const targetFile = m.filePath || m.file || '';
+              const fileName = targetFile.split(/[\\/]/).pop() || targetFile;
+              const textContent = m.lineContent || m.content || '';
+
+              return (
+                <div
+                  key={`${targetFile}-${m.line}-${idx}`}
+                  style={{ height: 26 }}
+                  role="option"
+                  aria-selected={isSelected}
+                  onClick={() => setSelectedIndex(idx)}
+                  onDoubleClick={() => handleOpenMatch(m)}
+                  className={`flex items-center justify-between cursor-pointer px-3 py-1 text-[12px] border-l-2 transition-colors ${
+                    isSelected
+                      ? 'bg-jb-selection text-white font-medium border-jb-blue'
+                      : 'border-transparent hover:bg-jb-hover/60 text-jb-text'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 truncate flex-1 mr-3 min-w-0">
+                    <span className="font-mono text-[12px] truncate">
+                      <ColorizedLine text={textContent} lang={languageOfFile(fileName)} re={matcher} />
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 text-jb-textDim font-mono text-[11px]">
+                    <span className="text-jb-textDim/90 font-medium">{fileName}</span>
+                    <span className="text-jb-textDim/60">{m.line}</span>
+                  </div>
+                </div>
+              );
+            })}
+            {vlist.padBottom > 0 && <div style={{ height: vlist.padBottom }} />}
+            </>
+          )}
+        </div>
+
+        {/* BOTTOM SECTION: CODE PREVIEW PANE (Lower half, IntelliJ style) */}
+        <div className="flex-1 min-h-[220px] flex flex-col bg-jb-panel overflow-hidden">
+          {/* PREVIEW SUB-HEADER */}
+          <div className="h-7 bg-jb-sidebar border-b border-jb-border/70 px-3 flex items-center justify-between text-[11px] select-none shrink-0">
+            {selectedMatch ? (() => {
+              const targetFile = selectedMatch.filePath || selectedMatch.file || '';
+              const fileName = targetFile.split(/[\\/]/).pop() || targetFile;
+              let relDir = selectedMatch.relPath || targetFile;
+              if (workspacePath && targetFile.startsWith(workspacePath)) {
+                relDir = targetFile.substring(workspacePath.length).replace(/^[\\/]/, '');
+              }
+              relDir = relDir.replace(/[\\/][^\\/]*$/, '');
+              return (
+                <>
+                  <div className="flex items-center gap-2 truncate flex-1 mr-2">
+                    <span className="shrink-0">{getFileIcon(fileName)}</span>
+                    <span className="font-semibold text-white text-[12px] truncate">{fileName}</span>
+                    {relDir && (
+                      <span className="text-jb-textDim/70 truncate text-[11px] font-mono">{relDir}</span>
+                    )}
+                  </div>
+                  <span className="text-jb-textDim font-mono text-[11px] shrink-0 px-1.5 py-0.5 rounded bg-jb-bg border border-jb-border/60">
+                    Line {selectedMatch.line}
+                  </span>
+                </>
+              );
+            })() : (
+              <span className="text-jb-textDim text-[11px]">Preview</span>
+            )}
+          </div>
+
+          {/* PREVIEW CODE LINES */}
+          <div
+            ref={previewContainerRef}
+            className="flex-1 overflow-y-auto bg-jb-bg/80 font-mono text-[12px] py-2 relative"
+          >
+            {renderPreview()}
+          </div>
+        </div>
+
+        {staged && (
+          <div className="fixed inset-0 z-[210] bg-black/60 flex items-center justify-center p-6" onClick={() => setStaged(null)}>
+            <div className="w-[760px] max-w-full max-h-[80vh] bg-jb-panel border border-jb-border rounded-lg shadow-2xl flex flex-col overflow-hidden text-[12px]" onClick={(e) => e.stopPropagation()}>
+              <div className="px-4 py-2.5 border-b border-jb-border bg-jb-sidebar flex items-center gap-3">
+                <span className="font-semibold text-white truncate">Replace “{query}” → “{replacement}”</span>
+                <span className="text-jb-textDim shrink-0">{staged.filter((f) => f.on).length} of {staged.length} files</span>
+                <button className="ml-auto text-jb-blue hover:underline" onClick={() => setStaged(staged.map((f) => ({ ...f, on: true })))}>All</button>
+                <button className="text-jb-blue hover:underline" onClick={() => setStaged(staged.map((f) => ({ ...f, on: false })))}>None</button>
+              </div>
+              <div className="flex-1 overflow-y-auto divide-y divide-jb-border/40">
+                {staged.map((f, i) => (
+                  <div key={f.filePath} className="px-4 py-2">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" className="accent-jb-blue" checked={f.on} onChange={() => setStaged(staged.map((x, j) => (j === i ? { ...x, on: !x.on } : x)))} />
+                      <span className="text-white truncate">{f.relPath}</span>
+                      <span className="text-jb-textDim shrink-0">{f.count} line{f.count === 1 ? '' : 's'}</span>
+                    </label>
+                    {f.samples.map((s) => (
+                      <div key={s.line} className="ml-6 mt-1 font-mono text-[11.5px] leading-5">
+                        <div className="truncate text-jb-red/90">- {s.line}: {s.before.trim()}</div>
+                        <div className="truncate text-jb-green">+ {s.line}: {s.after.trim()}</div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <div className="px-4 py-2.5 border-t border-jb-border bg-jb-sidebar flex justify-end gap-2">
+                <button className="px-3 py-1.5 rounded hover:bg-jb-hover" onClick={() => setStaged(null)}>Cancel</button>
+                <button disabled={!staged.some((f) => f.on)} className="px-4 py-1.5 rounded bg-jb-blue text-white font-medium disabled:opacity-40" onClick={() => void handleReplaceAll()}>
+                  Replace in {staged.filter((f) => f.on).length} file(s)
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* FOOTER BAR */}
+        <div className="h-8 bg-jb-sidebar border-t border-jb-border/80 px-3 flex items-center justify-between text-[11px] text-jb-textDim select-none shrink-0">
+          <div className="flex items-center gap-3">
+            <span><kbd className="font-mono text-[10px] bg-jb-bg px-1 py-0.5 rounded border border-jb-border text-white">↑</kbd> <kbd className="font-mono text-[10px] bg-jb-bg px-1 py-0.5 rounded border border-jb-border text-white">↓</kbd> to navigate</span>
+            <span><kbd className="font-mono text-[10px] bg-jb-bg px-1.5 py-0.5 rounded border border-jb-border text-white">↵</kbd> or double-click to open</span>
+            <span><kbd className="font-mono text-[10px] bg-jb-bg px-1.5 py-0.5 rounded border border-jb-border text-white">esc</kbd> to close</span>
+          </div>
+
+          {selectedMatch && (
+            <button
+              onClick={() => handleOpenMatch(selectedMatch)}
+              className="px-2.5 py-0.5 bg-jb-blue hover:bg-blue-600 text-white rounded text-[11.5px] font-medium transition-colors shadow-sm"
+            >
+              Open in Editor
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
