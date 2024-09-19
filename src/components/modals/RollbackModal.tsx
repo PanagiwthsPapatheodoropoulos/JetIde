@@ -398,3 +398,127 @@ export const RollbackModal: React.FC = () => {
                                         toggleFile(file);
                                       }}
                                       className="shrink-0 cursor-pointer"
+                                    >
+                                      {isChecked ? (
+                                        <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />
+                                      ) : (
+                                        <Square className="w-3.5 h-3.5 text-jb-textDim" />
+                                      )}
+                                    </div>
+                                    {getFileBadge(file)}
+                                    <span className="shrink-0">{getFileIcon(fileName)}</span>
+                                    <span className="truncate text-white">{fileName}</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  allFiles.map(file => {
+                    const isChecked = selectedFiles.has(file);
+                    const isFocused = focusedFile === file;
+                    const trimmed = file.replace(/[\\/]+$/, '');
+                    const fileName = trimmed.split(/[\\/]/).pop() || file;
+                    const lastSlash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+                    const dirPart = lastSlash !== -1 ? trimmed.substring(0, lastSlash) : '';
+
+                    return (
+                      <div
+                        key={file}
+                        onClick={() => {
+                          setFocusedFile(file);
+                        }}
+                        onDoubleClick={() => setDiffFile(file)}
+                        className={`flex items-center justify-between py-1 px-2 rounded cursor-pointer text-[12px] transition-colors ${
+                          isFocused
+                            ? 'bg-jb-selection text-white font-medium'
+                            : 'hover:bg-jb-hover/60 text-jb-text'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1 mr-2">
+                          <div
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFile(file);
+                            }}
+                            className="shrink-0 cursor-pointer"
+                          >
+                            {isChecked ? (
+                              <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-jb-textDim" />
+                            )}
+                          </div>
+                          {getFileBadge(file)}
+                          <span className="shrink-0">{getFileIcon(fileName)}</span>
+                          <span className="truncate text-white">{fileName}</span>
+                          {dirPart && (
+                            <span className="text-[11px] text-jb-textDim/70 truncate ml-1">
+                              ({dirPart})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* SUMMARY & OPTIONS BAR */}
+        <div className="px-3.5 py-1 flex flex-col gap-1 select-none text-[12px]">
+          <div className="text-jb-textDim text-[11.5px]">
+            {modifiedCount > 0 && <span>{modifiedCount} modified</span>}
+            {addedCount > 0 && <span>{modifiedCount > 0 ? ', ' : ''}{addedCount} added</span>}
+            {deletedCount > 0 && <span>{(modifiedCount > 0 || addedCount > 0) ? ', ' : ''}{deletedCount} deleted</span>}
+            {untrackedCount > 0 && <span>{(modifiedCount > 0 || addedCount > 0 || deletedCount > 0) ? ', ' : ''}{untrackedCount} untracked</span>}
+            {allFiles.length === 0 && <span>0 files</span>}
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer text-jb-text select-none text-[12px] py-1">
+            <input
+              type="checkbox"
+              checked={deleteLocalCopies}
+              onChange={(e) => setDeleteLocalCopies(e.target.checked)}
+              className="accent-jb-blue rounded cursor-pointer"
+            />
+            <span>
+              <span className="underline font-medium">D</span>elete local copies of added files
+            </span>
+          </label>
+        </div>
+
+        {/* BOTTOM ACTION BUTTONS */}
+        <div className="px-3.5 py-2.5 border-t border-jb-border/80 bg-jb-sidebar/50 flex items-center justify-end gap-2.5 shrink-0 select-none">
+          <button
+            onClick={handleRollback}
+            disabled={selectedFiles.size === 0 || isLoading}
+            className="px-5 py-1.5 rounded bg-jb-blue hover:bg-blue-600 disabled:opacity-40 text-white font-medium text-[12px] shadow-sm transition-colors"
+          >
+            {isLoading ? 'Rolling back...' : 'Rollback'}
+          </button>
+          <button
+            onClick={closeRollbackModal}
+            className="px-4 py-1.5 rounded bg-jb-sidebar hover:bg-jb-hover border border-jb-border/70 text-jb-text text-[12px] transition-colors"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+
+      {/* DIFF MODAL */}
+      <DiffViewerModal
+        isOpen={!!diffFile}
+        onClose={() => setDiffFile(null)}
+        filePath={diffFile}
+        refName="HEAD"
+      />
+    </div>
+  );
+};
