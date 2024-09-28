@@ -398,3 +398,112 @@ export function parseContentForSymbols(filePath: string, ext: string, content: s
           const className = csClass[2];
           currentSymbol = {
             name: className,
+            kind: csClass[1] === 'interface' ? 'interface' : 'class',
+            filePath,
+            language: 'csharp',
+            methods: [],
+            fields: [],
+          };
+          symbolMap.set(className, currentSymbol);
+          continue;
+        }
+
+        if (currentSymbol) {
+          // C# Method
+          const methodMatch = line.match(/(?:public|private|protected|internal)\s+(?:static\s+)?([\w<>\[\]]+)\s+([a-zA-Z0-9_]+)\s*\(([^)]*)\)/);
+          if (methodMatch && !['if', 'for', 'while', 'switch'].includes(methodMatch[2])) {
+            currentSymbol.methods.push({
+              name: `${methodMatch[2]}(${methodMatch[3]})`,
+              sig: `${methodMatch[1]} ${methodMatch[2]}(${methodMatch[3]})`,
+              doc: `Method in ${currentSymbol.name}`,
+            });
+          }
+
+          // C# Property: public string Name { get; set; }
+          const propMatch = line.match(/(?:public|private|protected)\s+([\w<>\[\]]+)\s+([a-zA-Z0-9_]+)\s*\{\s*get/);
+          if (propMatch) {
+            currentSymbol.fields.push({
+              name: propMatch[2],
+              type: propMatch[1],
+            });
+          }
+        }
+      }
+
+      // 5. GO
+      else if (ext === '.go') {
+        const goType = line.match(/^type\s+([A-Za-z0-9_]+)\s+(struct|interface)/);
+        if (goType) {
+          const typeName = goType[1];
+          currentSymbol = {
+            name: typeName,
+            kind: goType[2] === 'interface' ? 'interface' : 'struct',
+            filePath,
+            language: 'go',
+            methods: [],
+            fields: [],
+          };
+          symbolMap.set(typeName, currentSymbol);
+          continue;
+        }
+
+        // Go Receiver Method: func (u *User) GetName() string
+        const goMethod = line.match(/^func\s+\(\w+\s+\*?([A-Za-z0-9_]+)\)\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)(?:\s*([^{]+))?/);
+        if (goMethod) {
+          const receiverType = goMethod[1];
+          const methodName = goMethod[2];
+          const params = goMethod[3];
+          const ret = goMethod[4] ? ` ${goMethod[4].trim()}` : '';
+          const existing = symbolMap.get(receiverType);
+          if (existing) {
+            existing.methods.push({
+              name: `${methodName}(${params})`,
+              sig: `func (${receiverType}) ${methodName}(${params})${ret}`,
+              doc: `Method on ${receiverType}`,
+            });
+          }
+        }
+      }
+
+      // 6. RUST
+      else if (ext === '.rs') {
+        const rustStruct = line.match(/(?:pub\s+)?(struct|enum|trait)\s+([A-Za-z0-9_]+)/);
+        if (rustStruct) {
+          const structName = rustStruct[2];
+          currentSymbol = {
+            name: structName,
+            kind: rustStruct[1] === 'trait' ? 'interface' : 'struct',
+            filePath,
+            language: 'rust',
+            methods: [],
+            fields: [],
+          };
+          symbolMap.set(structName, currentSymbol);
+          continue;
+        }
+
+        // Rust impl methods
+        const implMatch = line.match(/^impl(?:\s+<[^>]+>)?\s+([A-Za-z0-9_]+)/);
+        if (implMatch) {
+          const targetType = implMatch[1];
+          const existing = symbolMap.get(targetType);
+          if (existing) currentSymbol = existing;
+        }
+
+        if (currentSymbol) {
+          const rustFn = line.match(/(?:pub\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(([^)]*)\)(?:\s*->\s*([^{]+))?/);
+          if (rustFn) {
+            const fnName = rustFn[1];
+            const params = rustFn[2];
+            const ret = rustFn[3] ? ` -> ${rustFn[3].trim()}` : '';
+            currentSymbol.methods.push({
+              name: `${fnName}(${params})`,
+              sig: `pub fn ${fnName}(${params})${ret}`,
+              doc: `Method on ${currentSymbol.name}`,
+            });
+          }
+        }
+      }
+    }
+  } catch {}
+}
