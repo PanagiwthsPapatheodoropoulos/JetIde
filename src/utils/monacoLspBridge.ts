@@ -2398,3 +2398,83 @@ export function setupAutoClosingTags(editor: Monaco.editor.IStandaloneCodeEditor
       // If typing inside or completing a closing tag (starts with '</'), NEVER auto-close!
       if (/<\/[^>]*>$/.test(beforeCursor)) {
         return;
+      }
+
+      // Match opening tag: <tagName attrs...>
+      const match = beforeCursor.match(/<([a-zA-Z0-9_\-.]+)(?:\s+[^<]*?)?>$/);
+      if (!match) return;
+      const tagBody = match[0];
+      if (/=>$/.test(tagBody)) return;                                        // arrow function, not the end of the tag
+      if ((tagBody.match(/\{/g) || []).length !== (tagBody.match(/\}/g) || []).length) return;   // inside {...}
+      if ((tagBody.match(/"/g) || []).length % 2 || (tagBody.match(/'/g) || []).length % 2) return; // inside a string
+      // `useState<string>`, `Array<T>`, `FC<Props>`: an identifier right before "<" means generics, not a tag
+      if (/[\w$\])]$/.test(beforeCursor.slice(0, match.index ?? 0))) return;
+
+      const tagName = match[1];
+
+      // Skip self-closing tags and void tags (e.g. <input>, <img>, <br>)
+      if (beforeCursor.endsWith('/>') || VOID_TAGS.has(tagName.toLowerCase())) return;
+
+      // If next text is already closing this tag, do NOT duplicate
+      if (afterCursor.startsWith(`</${tagName}>`)) return;
+
+      const closingTag = `</${tagName}>`;
+      const cursorInside = new monaco.Position(pos.lineNumber, pos.column);
+
+      editor.executeEdits('auto-close-tag', [
+        {
+          range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+          text: closingTag,
+          forceMoveMarkers: false,
+        },
+      ]);
+
+      editor.setPosition(cursorInside);
+      return;
+    }
+
+    // B. Auto-complete self-closing slash: <input / -> <input />
+    if (change.text === '/') {
+      const line = model.getLineContent(pos.lineNumber);
+      const beforeCursor = line.substring(0, pos.column - 1);
+      const afterCursor = line.substring(pos.column - 1);
+
+      // If inside an opening tag right after '/': <tagName ... /
+      if (/<[a-zA-Z0-9_\-]+(?:\s+[^>]*?)?\/$/.test(beforeCursor) && !afterCursor.startsWith('>')) {
+        editor.executeEdits('auto-close-slash', [
+          {
+            range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+            text: '>',
+            forceMoveMarkers: false,
+          },
+        ]);
+        editor.setPosition(new monaco.Position(pos.lineNumber, pos.column + 1));
+      }
+    }
+  });
+}
+
+function findLastUnclosedTag(text: string): string | null {
+  const tagRegex = /<\/?([a-zA-Z0-9_\-]+)(?:\s+[^>]*)?>/g;
+  const stack: string[] = [];
+  let match;
+
+  while ((match = tagRegex.exec(text)) !== null) {
+    const full = match[0];
+    const name = match[1];
+
+    if (full.endsWith('/>') || VOID_TAGS.has(name.toLowerCase()) || full.startsWith('<?') || full.startsWith('<!')) {
+      continue;
+    }
+
+    if (full.startsWith('</')) {
+      if (stack.length > 0 && stack[stack.length - 1] === name) {
+        stack.pop();
+      }
+    } else {
+      stack.push(name);
+    }
+  }
+
+  return stack.length > 0 ? stack[stack.length - 1] : null;
+}
