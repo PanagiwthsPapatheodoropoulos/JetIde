@@ -398,3 +398,403 @@ export async function ensureManagedJdk(minVersion: number): Promise<{ bin: strin
     } catch (e) {
       console.error('[lspBootstrap] managed JDK install failed:', e);
       return null;
+    } finally {
+      setStatus('java', 'idle');
+    }
+  });
+}
+
+// ============================================================================
+// Download helper (follows redirects, no extra npm dependency)
+// ============================================================================
+/** HTTPS_PROXY / HTTP_PROXY / NO_PROXY support via a CONNECT tunnel (no extra dependency). */
+function proxyAgentFor(target: string): https.Agent | undefined {
+  const raw = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
+  if (!raw) return undefined;
+  const host = new URL(target).hostname.toLowerCase();
+  const skip = (process.env.NO_PROXY || process.env.no_proxy || '').split(',')
+    .map((s) => s.trim().toLowerCase().replace(/^\*?\./, '')).filter(Boolean);
+  if (skip.includes('*') || skip.some((s) => host === s || host.endsWith('.' + s))) return undefined;
+  let proxy: URL;
+  try { proxy = new URL(/^\w+:\/\//.test(raw) ? raw : `http://${raw}`); } catch { return undefined; }
+  const agent = new https.Agent();
+  (agent as any).createConnection = (opts: any, cb: (err: Error | null, socket?: any) => void) => {
+    const headers: Record<string, string> = {};
+    if (proxy.username) {
+      headers['Proxy-Authorization'] = 'Basic ' +
+        Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString('base64');
+    }
+    const req = http.request({ host: proxy.hostname, port: Number(proxy.port) || 80, method: 'CONNECT', path: `${opts.host}:${opts.port || 443}`, headers });
+    req.once('connect', (res, socket) => {
+      if (res.statusCode !== 200) { socket.destroy(); cb(new Error(`Proxy CONNECT failed (${res.statusCode})`)); return; }
+      cb(null, tls.connect({ socket, servername: opts.servername || opts.host }));
+    });
+    req.once('error', (e) => cb(e));
+    req.end();
+  };
+  return agent;
+}
+
+function downloadFile(url: string, destPath: string, redirectCount = 0): Promise<void> {
+  if (redirectCount > 5) return Promise.reject(new Error(`Too many redirects: ${url}`));
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'JetIDE-Bootstrap' }, agent: proxyAgentFor(url) }, (res) => {
+      if (res.statusCode && [301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        downloadFile(res.headers.location, destPath, redirectCount + 1).then(resolve, reject);
+        return;
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        reject(new Error(`Download failed (${res.statusCode}): ${url}`));
+        return;
+      }
+      const partPath = `${destPath}.part`;
+      const fileStream = fs.createWriteStream(partPath);
+      const fail = (e: Error) => { try { fs.rmSync(partPath, { force: true }); } catch {} reject(e); };
+      res.pipe(fileStream);
+      res.on('error', fail);
+      res.on('close', () => { if (!res.complete) fail(new Error(`Download aborted: ${url}`)); });
+      fileStream.on('finish', () => fileStream.close(() => {
+        try { fs.renameSync(partPath, destPath); resolve(); } catch (e: any) { fail(e); }
+      }));
+      fileStream.on('error', fail);
+    });
+    req.on('error', reject);
+    req.setTimeout(60000, () => req.destroy(new Error(`Download timed out: ${url}`)));
+  });
+}
+
+/** Extracts .tar.gz or .zip (bsdtar auto-detects). The archive must live inside destDir. */
+function extractTarGz(archivePath: string, destDir: string): Promise<void> {
+  ensureDir(destDir);
+  if (/\.zip$/i.test(archivePath) && process.platform === 'linux') {
+    return new Promise((resolve, reject) =>
+      execFile('unzip', ['-q', '-o', archivePath, '-d', destDir], { windowsHide: true }, (e) => (e ? reject(new Error('unzip is required to extract .zip archives')) : resolve())));
+  }
+  const rel = path.relative(destDir, archivePath);
+  const sameDir = !rel.startsWith('..') && !path.isAbsolute(rel);
+  return new Promise((resolve, reject) =>
+    execFile('tar', ['-xf', sameDir ? rel : archivePath, '-C', '.'], { cwd: destDir, windowsHide: true }, (e) => (e ? reject(e) : resolve()))
+  );
+}
+
+
+// ---- download integrity ----
+const MAVEN = 'https://repo1.maven.org/maven2';
+
+function hashFile(file: string, algo: 'sha256' | 'sha1'): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash(algo);
+    fs.createReadStream(file).on('data', (d) => h.update(d)).on('end', () => resolve(h.digest('hex'))).on('error', reject);
+  });
+}
+
+async function httpsGetText(url: string, max = 64 * 1024): Promise<string | null> {
+  let cur = url;
+  for (let i = 0; i < 5; i++) {
+    const r = await httpsGetBuffer(cur, max, 15000).catch(() => null);
+    if (!r) return null;
+    if (r.status >= 300 && r.status < 400 && r.location) { cur = new URL(r.location, cur).href; continue; }
+    return r.status === 200 ? r.body.toString('utf8') : null;
+  }
+  return null;
+}
+
+/** "<url>.sha256" / "<url>.sha1" sidecar (Eclipse, Maven Central ...). Returns "sha256:<hex>" or null. */
+async function fetchSidecarDigest(url: string): Promise<string | null> {
+  for (const algo of ['sha256', 'sha1'] as const) {
+    const t = await httpsGetText(`${url}.${algo}`);
+    const m = t && /\b([a-f0-9]{40,64})\b/i.exec(t);
+    if (m && m[1].length === (algo === 'sha256' ? 64 : 40)) return `${algo}:${m[1]}`;
+  }
+  return null;
+}
+
+/** Deletes the file and throws when the digest is missing (unless overridden) or wrong. `expected` = "sha256:<hex>" | "<hex>". */
+async function assertDigest(file: string, expected: string | undefined | null, label: string): Promise<void> {
+  if (!expected) {
+    if (process.env.JETIDE_ALLOW_UNVERIFIED === '1') { console.warn(`[lspBootstrap] ${label}: no checksum published - installing UNVERIFIED (JETIDE_ALLOW_UNVERIFIED=1)`); return; }
+    fs.rmSync(file, { force: true });
+    throw new Error(`${label}: no checksum available, refusing an unverified download (set JETIDE_ALLOW_UNVERIFIED=1 to override)`);
+  }
+  const m = /^(?:(sha256|sha1):)?([a-f0-9]{40,64})$/i.exec(expected.trim());
+  if (!m) { fs.rmSync(file, { force: true }); throw new Error(`${label}: unreadable checksum`); }
+  const algo = (m[1]?.toLowerCase() as 'sha256' | 'sha1' | undefined) ?? (m[2].length === 40 ? 'sha1' : 'sha256');
+  const actual = await hashFile(file, algo);
+  if (actual.toLowerCase() !== m[2].toLowerCase()) {
+    fs.rmSync(file, { force: true });
+    throw new Error(`${label}: checksum mismatch (expected ${m[2].slice(0, 12)}..., got ${actual.slice(0, 12)}...)`);
+  }
+}
+
+/** Latest Lombok from Maven Central, verified against its published sidecar. One code path for first install AND refresh. */
+async function ensureLombokJar(refresh = false): Promise<string | null> {
+  const dir = path.join(JETIDE_LSP_HOME, 'lombok');
+  const jar = path.join(dir, 'lombok.jar');
+  if (!refresh && fs.existsSync(jar)) return jar;
+  const tmp = `${jar}.new`;
+  try {
+    ensureDir(dir);
+    const meta = await httpsGetText(`${MAVEN}/org/projectlombok/lombok/maven-metadata.xml`, 256 * 1024);
+    const v = meta && (/<release>([^<]+)<\/release>/.exec(meta)?.[1] || /<latest>([^<]+)<\/latest>/.exec(meta)?.[1]);
+    if (!v) throw new Error('cannot read the latest Lombok version from Maven Central');
+    const url = `${MAVEN}/org/projectlombok/lombok/${v}/lombok-${v}.jar`;
+    await downloadFile(url, tmp);
+    await assertDigest(tmp, await fetchSidecarDigest(url), `Lombok ${v}`);
+    fs.renameSync(tmp, jar);                                    // a jar locked by a running JVM fails here: retried next start
+    return jar;
+  } catch (e: any) {
+    console.error(`[lspBootstrap] Lombok: ${e?.message || e}`);
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    return fs.existsSync(jar) ? jar : null;
+  }
+}
+
+// Dedupe concurrent bootstrap calls for the same tool (e.g. two files opened at once)
+const inFlight = new Map<string, Promise<any>>();
+function dedupe<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  if (inFlight.has(key)) return inFlight.get(key)!;
+  const p = fn().finally(() => inFlight.delete(key));
+  inFlight.set(key, p);
+  return p;
+}
+
+function runAsync(cmd: string, args: string[], timeout = 120000): Promise<boolean> {
+  return new Promise((resolve) =>
+    (() => { const sp = resolveSpawn(cmd, args); return execFile(sp.file, sp.args, { windowsHide: true, timeout, windowsVerbatimArguments: sp.verbatim }, (e) => resolve(!e)); })()
+  );
+}
+
+export function isPrivateAddr(ip: string): boolean {
+  if (!ip) return true;
+  if (ip === '::1' || ip === '0.0.0.0') return true;
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((p) => isNaN(p) || p < 0 || p > 255)) return false;
+  const [a, b] = parts;
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+function publicOnlyLookup(hostname: string, options: any, cb: (err: Error | null, address: string | any[], family: number) => void): void {
+  dns.lookup(hostname, options, (err, address, family) => {
+    if (err) { cb(err, address, family); return; }
+    const addrs = Array.isArray(address) ? address : [{ address: address as string, family }];
+    for (const a of addrs) {
+      if (isPrivateAddr(a.address)) {
+        cb(new Error(`DNS rebinding rejected: ${hostname} resolved to private address ${a.address}`), '', 4);
+        return;
+      }
+    }
+    cb(null, address, family);
+  });
+}
+
+/** Proxy-aware GET that does NOT follow redirects (callers validate each hop). */
+export function httpsGetBuffer(url: string, maxBytes = 2 * 1024 * 1024, timeoutMs = 20000): Promise<{ status: number; location?: string; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'JetIDE' }, agent: proxyAgentFor(url), lookup: publicOnlyLookup }, (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > maxBytes) { req.destroy(new Error('Response too large')); return; }
+        chunks.push(c);
+      });
+      res.on('end', () => resolve({ status: res.statusCode || 0, location: res.headers.location, body: Buffer.concat(chunks) }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('Timed out')));
+  });
+}
+
+function httpsGetJson(url: string, redirects = 0): Promise<any> {
+  return new Promise((resolve, reject) => {
+    if (redirects > 5) { reject(new Error('Too many redirects')); return; }
+    const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+    const auth = token && new URL(url).hostname === 'api.github.com' ? { Authorization: `Bearer ${token}` } : {};
+    const req = https.get(url, { headers: { 'User-Agent': 'JetIDE-Bootstrap', Accept: 'application/vnd.github+json', ...auth }, agent: proxyAgentFor(url) }, (res) => {
+      if (res.statusCode && [301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        httpsGetJson(res.headers.location, redirects + 1).then(resolve, reject);
+        return;
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode}: ${url}${res.statusCode === 403 ? ' (GitHub rate limit? set GITHUB_TOKEN)' : ''}`));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(e); } });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.setTimeout(30000, () => req.destroy(new Error(`Timed out: ${url}`)));
+  });
+}
+
+// In-memory status so the UI can show "Installing..." instead of "Not Found"
+export type BootstrapStatus = 'idle' | 'installing' | 'failed';
+const bootstrapStatus = new Map<string, BootstrapStatus>();
+const bootstrapErrors = new Map<string, string>();
+export function getBootstrapError(tool: string): string | undefined {
+  return bootstrapErrors.get(tool);
+}
+export function getBootstrapStatus(tool: string): BootstrapStatus {
+  return bootstrapStatus.get(tool) || 'idle';
+}
+function setStatus(tool: string, status: BootstrapStatus) {
+  bootstrapStatus.set(tool, status);
+}
+
+// ============================================================================
+// JAVA — Eclipse JDT.LS + Lombok agent
+// ============================================================================
+export interface JavaLspInfo {
+  launcherJar: string;
+  configDir: string;
+  lombokJar?: string;
+}
+
+/** Non-installing check: does a cached JDT.LS already exist? Used for status display. */
+export function getCachedJavaLsp(allowLegacy = false): JavaLspInfo | null {
+  const jdtlsDir = path.join(JETIDE_LSP_HOME, 'jdtls');
+  const pluginsDir = path.join(jdtlsDir, 'plugins');
+  const marker = path.join(jdtlsDir, '.complete');
+  if (!fs.existsSync(pluginsDir) || !fs.existsSync(marker)) return null;
+  // old installs came from the unstable snapshot channel (no "v2" marker): replace them once with a stable milestone
+  try {
+    if (!allowLegacy && !process.env.JETIDE_JDTLS_URL && !fs.readFileSync(marker, 'utf8').startsWith('v2')) return null;
+  } catch { return null; }
+  try {
+    const pluginNames = fs.readdirSync(pluginsDir);
+    const launcherJarName = pluginNames.find(
+      (f) => f.startsWith('org.eclipse.equinox.launcher_') && f.endsWith('.jar')
+    );
+    if (!launcherJarName) return null;
+    // a partial extraction without the core bundle is exactly what produces "application ... id1 not found"
+    if (!pluginNames.some((f) => f.startsWith('org.eclipse.jdt.ls.core_'))) return null;
+    const configName = process.platform === 'win32' ? 'config_win' : process.platform === 'darwin' ? 'config_mac' : 'config_linux';
+    const lombokJar = path.join(JETIDE_LSP_HOME, 'lombok', 'lombok.jar');
+    return {
+      launcherJar: path.join(pluginsDir, launcherJarName),
+      configDir: path.join(jdtlsDir, configName),
+      lombokJar: fs.existsSync(lombokJar) ? lombokJar : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Newest stable JDT.LS *milestone* (the "latest snapshot" nightly is what produced the NPE / Flexible-Constructor errors). */
+async function resolveJdtlsUrl(): Promise<string> {
+  const SNAPSHOT = 'https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz';
+  const get = async (u: string, max: number) => {
+    let r = await httpsGetBuffer(u, max, 15000);
+    if (r.status >= 300 && r.status < 400 && r.location) r = await httpsGetBuffer(new URL(r.location, u).href, max, 15000);
+    return r;
+  };
+  try {
+    const idx = (await get('https://download.eclipse.org/jdtls/milestones/', 2 * 1024 * 1024)).body.toString('utf8');
+    const versions = [...new Set([...idx.matchAll(/(\d+\.\d+\.\d+)\/["']/g)].map((m) => m[1]))].sort((a, b) => {
+      const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+      for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pb[i] - pa[i];
+      return 0;
+    });
+    for (const v of versions.slice(0, 4)) {
+      const r = await get(`https://download.eclipse.org/jdtls/milestones/${v}/latest.txt`, 4096).catch(() => null);
+      const file = r && r.status === 200 ? r.body.toString('utf8').trim() : '';
+      if (/^jdt-language-server-.*\.tar\.gz$/.test(file)) return `https://download.eclipse.org/jdtls/milestones/${v}/${file}`;
+    }
+  } catch {}
+  return SNAPSHOT;
+}
+
+/** Lombok must match the ECJ inside JDT.LS: refresh the agent jar every 2 weeks (it was downloaded once, forever). */
+let lombokTriedAt = 0;
+async function refreshLombokIfStale(): Promise<void> {
+  const jar = path.join(JETIDE_LSP_HOME, 'lombok', 'lombok.jar');
+  try {
+    if (fs.existsSync(jar) && Date.now() - fs.statSync(jar).mtimeMs < 14 * 86_400_000) return;
+    if (Date.now() - lombokTriedAt < 30 * 60_000) return;      // offline / blocked: don't stall every start
+    lombokTriedAt = Date.now();
+    await ensureLombokJar(true);
+  } catch {}
+}
+
+export async function ensureJavaLsp(): Promise<JavaLspInfo | null> {
+  const cached = getCachedJavaLsp();
+  if (cached) {
+    void refreshLombokIfStale();      // network call: never on the boot path, the fresh jar is used from the next start
+    return cached;
+  }
+
+  return dedupe('java', async () => {
+    const jdtlsDir = path.join(JETIDE_LSP_HOME, 'jdtls');
+    setStatus('java', 'installing');
+    try {
+      ensureDir(jdtlsDir);
+      const tarPath = path.join(jdtlsDir, 'jdtls.tar.gz');
+      // Stable "latest" snapshot URL — same one nvim-jdtls and other tools rely on.
+      // JETIDE_JDTLS_URL lets you pin a build that matches your JDK (e.g. an older milestone for JDK 17)
+      const jdtlsUrl = process.env.JETIDE_JDTLS_URL || await resolveJdtlsUrl();
+      await downloadFile(jdtlsUrl, tarPath);
+      await assertDigest(tarPath, process.env.JETIDE_JDTLS_SHA256 ? `sha256:${process.env.JETIDE_JDTLS_SHA256}` : await fetchSidecarDigest(jdtlsUrl), 'Eclipse JDT.LS');
+      fs.rmSync(path.join(jdtlsDir, '.complete'), { force: true });
+      for (const name of fs.readdirSync(jdtlsDir)) {                                  // never mix an old and a new build
+        if (name === 'plugins' || name === 'features' || name.startsWith('config_')) {
+          fs.rmSync(path.join(jdtlsDir, name), { recursive: true, force: true });
+        }
+      }
+      await extractTarGz(tarPath, jdtlsDir);
+      fs.rmSync(tarPath, { force: true });
+      fs.writeFileSync(path.join(jdtlsDir, '.complete'), `v2 ${jdtlsUrl} ${new Date().toISOString()}`);
+
+      await ensureLombokJar();       // separate cache, so a JDT.LS re-download never loses it
+
+      setStatus('java', 'idle');
+      return getCachedJavaLsp();
+    } catch (e) {
+      console.error('[lspBootstrap] JDT.LS install failed:', e);
+      const legacy = getCachedJavaLsp(true);
+      setStatus('java', legacy ? 'idle' : 'failed');
+      return legacy;
+    }
+  });
+}
+
+// ============================================================================
+// PYTHON — venv/poetry/pipenv interpreter detection (pyright itself ships as an
+// npm devDependency now — see package.json — so no download step is needed for it).
+// ============================================================================
+/** Interpreter chosen with the status-bar switcher, per workspace (applies to everything below it). */
+export function storedPythonFor(dir: string): string | null {
+  try {
+    const map = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.jetide', 'python-interpreters.json'), 'utf8'));
+    for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+      const v = map[d.replace(/\\/g, '/').toLowerCase()];
+      if (v && fs.existsSync(v)) return v;
+      if (path.dirname(d) === d) break;
+    }
+  } catch {}
+  return null;
+}
+
+export function findProjectVenvPython(dir: string): string | null {
+  const exe = (d: string) => path.join(d, process.platform === 'win32' ? 'Scripts\\python.exe' : 'bin/python');
+  const conventional = ['.venv', 'venv', 'env', '.env'];
+  let names: string[] = [];
+  try { names = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return null; }
+  for (const n of [...conventional.filter((c) => names.includes(c)), ...names.filter((c) => !conventional.includes(c))]) {
+    const d = path.join(dir, n);
+    if ((conventional.includes(n) || fs.existsSync(path.join(d, 'pyvenv.cfg'))) && fs.existsSync(exe(d))) return exe(d);
+  }
+  return null;
+}
+
