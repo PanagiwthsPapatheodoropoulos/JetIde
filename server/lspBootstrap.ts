@@ -1198,3 +1198,202 @@ export const ensureKotlinLs = () => ensureGithubTool({
 
 // ---- Lua ----
 export function getCachedLuaLs(): string | null {
+  const dir = path.join(JETIDE_LSP_HOME, 'lua-ls');
+  if (!fs.existsSync(path.join(dir, '.complete'))) return null;
+  return findFileIn(dir, [`lua-language-server${EXE}`]);
+}
+export const ensureLuaLs = () => {
+  const plat = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux';
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  return ensureGithubTool({
+    key: 'lua', dirName: 'lua-ls', repo: 'LuaLS/lua-language-server',
+    pick: (n) => n.includes(`-${plat}-${arch}`) && /\.(zip|tar\.gz)$/.test(n), find: getCachedLuaLs,
+  });
+};
+
+// ---- Ruby (gem) ----
+export async function ensureGemTool(gem: string, bin: string, key: string): Promise<string | null> {
+  const onPath = await resolveOnPathAsync(bin);
+  if (onPath) return onPath;
+  const gemBin = await resolveOnPathAsync('gem');
+  if (!gemBin) return null;
+  return dedupe(key, async () => {
+    setStatus(key, 'installing');
+    const ok = await runAsync(gemBin, ['install', gem, '--no-document'], 300000);
+    const found = await resolveOnPathAsync(bin);
+    if (!found) bootstrapErrors.set(key, ok ? `${gem} installed but "${bin}" is not on PATH (add the gem bin dir to PATH)` : `gem install ${gem} failed`);
+    setStatus(key, found ? 'idle' : 'failed');
+    return found;
+  });
+}
+
+// ---- Swift / Dart ----
+export async function findSourcekit(): Promise<string | null> {
+  const onPath = await resolveOnPathAsync('sourcekit-lsp');
+  if (onPath) return onPath;
+  if (process.platform !== 'darwin') return null;
+  return new Promise((resolve) => execFile('xcrun', ['--find', 'sourcekit-lsp'], { timeout: 8000 }, (e, so) => {
+    const p = String(so || '').trim();
+    resolve(!e && p && fs.existsSync(p) ? p : null);
+  }));
+}
+export async function findDart(): Promise<string | null> {
+  const dart = await resolveOnPathAsync('dart');
+  if (dart) return dart;
+  const flutter = await resolveOnPathAsync('flutter');          // Flutter bundles its own Dart SDK
+  if (flutter) {
+    const d = path.join(path.dirname(flutter), 'cache', 'dart-sdk', 'bin', `dart${EXE}`);
+    if (fs.existsSync(d)) return d;
+  }
+  return null;
+}
+
+// ---- Debug adapters ----
+export function getCachedJsDebug(): string | null {
+  const dir = path.join(JETIDE_LSP_HOME, 'js-debug');
+  if (!fs.existsSync(path.join(dir, '.complete'))) return null;
+  return findFileIn(dir, ['dapDebugServer.js']);
+}
+export const ensureJsDebug = () => ensureGithubTool({
+  key: 'jsdebug', dirName: 'js-debug', repo: 'microsoft/vscode-js-debug',
+  pick: (n) => /^js-debug-dap-.*\.tar\.gz$/.test(n), find: getCachedJsDebug,
+});
+
+export async function ensureDlv(): Promise<string | null> {
+  const goPath = process.env.GOPATH || path.join(os.homedir(), 'go');
+  const installed = path.join(goPath, 'bin', `dlv${EXE}`);
+  if (fs.existsSync(installed)) return installed;
+  const onPath = await resolveOnPathAsync('dlv');
+  if (onPath) return onPath;
+  const goBin = await resolveOnPathAsync('go');
+  if (!goBin) return null;
+  return dedupe('dlv', async () => {
+    await runAsync(goBin, ['install', 'github.com/go-delve/delve/cmd/dlv@latest'], 300000);
+    return fs.existsSync(installed) ? installed : null;
+  });
+}
+
+/** java-debug plugin: cached path if already downloaded. */
+export function getCachedJavaDebugBundle(): string | null {
+  const dir = path.join(JETIDE_LSP_HOME, 'java-debug');
+  try {
+    const have = fs.existsSync(dir) ? fs.readdirSync(dir).find((f) => /^com\.microsoft\.java\.debug\.plugin-.*\.jar$/.test(f)) : undefined;
+    return have ? path.join(dir, have) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** java-debug plugin: a JDT.LS bundle that adds the vscode.java.* debug commands. */
+export async function ensureJavaDebugBundle(): Promise<string | null> {
+  const dir = path.join(JETIDE_LSP_HOME, 'java-debug');
+  const have = fs.existsSync(dir) ? fs.readdirSync(dir).find((f) => /^com\.microsoft\.java\.debug\.plugin-.*\.jar$/.test(f)) : undefined;
+  if (have) return path.join(dir, have);
+  if (process.env.JETIDE_NO_LSP_DOWNLOAD === '1') return null;
+  return dedupe('java-debug', async () => {
+    try {
+      ensureDir(dir);
+      const base = 'https://repo1.maven.org/maven2/com/microsoft/java/com.microsoft.java.debug.plugin';
+      let version = '0.53.1';
+      try {
+        const meta = (await httpsGetBuffer(`${base}/maven-metadata.xml`, 1024 * 1024, 15000)).body.toString('utf8');
+        const m = meta.match(/<release>([^<]+)<\/release>/) || meta.match(/<latest>([^<]+)<\/latest>/);
+        if (m) version = m[1];
+      } catch {}
+      const dest = path.join(dir, `com.microsoft.java.debug.plugin-${version}.jar`);
+      const jarUrl = `${base}/${version}/com.microsoft.java.debug.plugin-${version}.jar`;
+      await downloadFile(jarUrl, dest);
+      await assertDigest(dest, await fetchSidecarDigest(jarUrl), 'java-debug');
+      return dest;
+    } catch (e: any) {
+      console.error(`[lspBootstrap] java-debug download failed: ${e?.message || e}`);
+      return null;
+    }
+  });
+}
+
+
+// ============================================================================
+// npm-distributed language servers (Svelte, Vue, Angular, Prisma, Dockerfile, SQL ...)
+// 1. the project's own copy (exact compiler version)  2. managed copy in ~/.jetide/lsp/npm/<key>
+// npm verifies the registry integrity hashes; --ignore-scripts keeps install scripts from running.
+// ============================================================================
+export function findPackageUp(start: string, pkg: string): string | null {
+  for (let d = path.resolve(start); ; d = path.dirname(d)) {
+    const cand = path.join(d, 'node_modules', pkg);
+    if (fs.existsSync(path.join(cand, 'package.json'))) return cand;
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+export function pkgVersion(pkgDir: string): string {
+  try { return String(JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).version || ''); } catch { return ''; }
+}
+
+/** The executable file declared in the package's own "bin" field (no hardcoded relative paths). */
+export function pkgBinFile(pkgDir: string, binName: string): string | null {
+  try {
+    const b = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).bin;
+    const rel = typeof b === 'string' ? b : (b?.[binName] ?? Object.values(b ?? {})[0]);
+    if (typeof rel !== 'string') return null;
+    const full = path.resolve(pkgDir, rel);
+    return fs.existsSync(full) ? full : null;
+  } catch { return null; }
+}
+
+const npmFailedAt = new Map<string, number>();
+const npmRefreshAt = new Map<string, number>();
+const NPM_REFRESH_MS = 30 * 86_400_000;
+const npmDir = (key: string) => path.join(JETIDE_LSP_HOME, 'npm', key);
+
+export function getCachedNpmServer(key: string, pkg: string, bin: string): string | null {
+  if (!fs.existsSync(path.join(npmDir(key), '.complete'))) return null;
+  return pkgBinFile(path.join(npmDir(key), 'node_modules', pkg), bin);
+}
+
+async function npmInstall(npm: string, key: string, pkg: string, spec: string): Promise<boolean> {
+  const dir = npmDir(key);
+  ensureDir(dir);
+  const manifest = path.join(dir, 'package.json');
+  if (!fs.existsSync(manifest)) fs.writeFileSync(manifest, '{"private":true}');   // npm must not walk up into another project
+  return runAsync(npm, ['install', '--prefix', dir, '--no-audit', '--no-fund', '--ignore-scripts', '--loglevel=error', `${pkg}@${spec}`], 300_000);
+}
+
+/** Background refresh (the fresh copy is used from the next start); never on the boot path. */
+async function refreshNpmServerIfStale(key: string, pkg: string, spec: string): Promise<void> {
+  const marker = path.join(npmDir(key), '.complete');
+  try {
+    if (Date.now() - fs.statSync(marker).mtimeMs < NPM_REFRESH_MS) return;
+    if (Date.now() - (npmRefreshAt.get(key) ?? 0) < 30 * 60_000) return;
+    npmRefreshAt.set(key, Date.now());
+    const npm = await resolveOnPathAsync('npm');
+    if (npm && (await npmInstall(npm, key, pkg, spec))) fs.writeFileSync(marker, new Date().toISOString());
+  } catch {}
+}
+
+export async function ensureNpmServer(key: string, pkg: string, bin: string, spec = 'latest'): Promise<string | null> {
+  const cached = getCachedNpmServer(key, pkg, bin);
+  if (cached) { void refreshNpmServerIfStale(key, pkg, spec); return cached; }
+  if (process.env.JETIDE_NO_LSP_DOWNLOAD === '1') return null;
+  if (Date.now() - (npmFailedAt.get(key) ?? 0) < 120_000) return null;
+  const npm = await resolveOnPathAsync('npm');
+  if (!npm) { bootstrapErrors.set(key, 'npm was not found on PATH (install Node.js)'); return null; }
+  return dedupe(`npm:${key}`, async () => {
+    setStatus(key, 'installing');
+    try {
+      fs.rmSync(path.join(npmDir(key), '.complete'), { force: true });
+      if (!(await npmInstall(npm, key, pkg, spec))) throw new Error(`npm install ${pkg}@${spec} failed`);
+      const entry = pkgBinFile(path.join(npmDir(key), 'node_modules', pkg), bin);
+      if (!entry) throw new Error(`${pkg} installed but declares no "${bin}" executable`);
+      fs.writeFileSync(path.join(npmDir(key), '.complete'), new Date().toISOString());
+      bootstrapErrors.delete(key);
+      setStatus(key, 'idle');
+      return entry;
+    } catch (e: any) {
+      npmFailedAt.set(key, Date.now());
+      bootstrapErrors.set(key, String(e?.message || e));
+      setStatus(key, 'failed');
+      return null;
+    }
+  });
+}
