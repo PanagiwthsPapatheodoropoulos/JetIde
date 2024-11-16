@@ -798,3 +798,403 @@ export function resolveServerCommandQuick(
   }
   if (lang === 'go') {
     const bin = getCachedGopls() || resolveOnPathSyncSafe('gopls');
+    return bin ? { binary: bin, name: 'gopls' } : null;
+  }
+  if (lang === 'csharp') {
+    const bin = getCachedCsharpLs() || resolveOnPathSyncSafe('csharp-ls');
+    return bin ? { binary: bin, name: 'csharp-ls' } : null;
+  }
+  if (lang === 'html') {
+    const js = findNpmPackageJs('vscode-langservers-extracted', ['bin/vscode-html-language-server']);
+    return js ? { binary: js, name: 'vscode-html-language-server' } : null;
+  }
+  if (['css', 'scss', 'less'].includes(lang)) {
+    const js = findNpmPackageJs('vscode-langservers-extracted', ['bin/vscode-css-language-server']);
+    return js ? { binary: js, name: 'vscode-css-language-server' } : null;
+  }
+  if (lang === 'json') {
+    const js = findNpmPackageJs('vscode-langservers-extracted', ['bin/vscode-json-language-server']);
+    return js ? { binary: js, name: 'vscode-json-language-server' } : null;
+  }
+  if (lang === 'tailwindcss' || lang === 'tailwind') {
+    const js = findNpmPackageJs('@tailwindcss/language-server', ['bin/tailwindcss-language-server']);
+    return js ? { binary: js, name: 'tailwindcss-language-server' } : null;
+  }
+  if (lang === 'yaml') {
+    const js = findNpmPackageJs('yaml-language-server', ['bin/yaml-language-server']);
+    return js ? { binary: js, name: 'yaml-language-server' } : null;
+  }
+  if (lang === 'shell' || lang === 'bash') {
+    const js = findNpmPackageJs('bash-language-server', ['out/cli.js']);
+    return js ? { binary: js, name: 'bash-language-server' } : null;
+  }
+  if (lang === 'kotlin') { const b = getCachedKotlinLs() || resolveOnPathSyncSafe('kotlin-language-server'); return b ? { binary: b, name: 'kotlin-language-server' } : null; }
+  if (lang === 'lua') { const b = getCachedLuaLs() || resolveOnPathSyncSafe('lua-language-server'); return b ? { binary: b, name: 'lua-language-server' } : null; }
+  if (lang === 'ruby') { const b = resolveOnPathSyncSafe('solargraph'); return b ? { binary: b, name: 'solargraph' } : null; }
+  if (lang === 'php') { const js = findNpmPackageJs('intelephense', ['lib/intelephense.js']); return js ? { binary: js, name: 'intelephense' } : null; }
+  if (lang === 'swift') { const b = resolveOnPathSyncSafe('sourcekit-lsp'); return b ? { binary: b, name: 'sourcekit-lsp' } : null; }
+  if (lang === 'dart') { const b = resolveOnPathSyncSafe('dart'); return b ? { binary: b, name: 'dart language-server' } : null; }
+  if (['c', 'cpp', 'c++'].includes(lang)) {
+    const bin = findClangdSync();
+    return bin ? { binary: bin, name: 'clangd' } : null;       // was missing: status always said "not installed"
+  }
+  return null;
+}
+
+function findClangdSync(): string | null {
+  const managed = getCachedClangd();
+  if (managed) return managed;
+  const exe = IS_WIN ? 'clangd.exe' : 'clangd';
+  const dirs = [
+    process.env.LLVM_HOME && path.join(process.env.LLVM_HOME, 'bin'),
+    process.env['ProgramFiles'] && path.join(process.env['ProgramFiles'] as string, 'LLVM', 'bin'),
+    process.env.HOMEBREW_PREFIX && path.join(process.env.HOMEBREW_PREFIX, 'opt', 'llvm', 'bin'),
+  ].filter(Boolean) as string[];
+  for (const d of dirs) { const f = path.join(d, exe); if (fs.existsSync(f)) return f; }
+  return resolveOnPathSyncSafe('clangd');
+}
+
+const pathProbeCache = new BoundedMap<string, { v: string | null; t: number }>(200);
+function resolveOnPathSyncSafe(cmd: string): string | null {
+  const hit = pathProbeCache.get(cmd);
+  if (hit && Date.now() - hit.t < (hit.v ? 60_000 : 5_000)) return hit.v;
+  let v: string | null = null;
+  try { v = resolveOnPathSync(cmd); } catch {}
+  pathProbeCache.set(cmd, { v, t: Date.now() });
+  return v;
+}
+
+// ==========================================
+// 5. JSON-RPC MESSAGE ENCODING & PARSING
+// ==========================================
+
+function encodeMessage(msg: object): Buffer {
+  const json = JSON.stringify(msg);
+  const header = `Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n`;
+  return Buffer.from(header + json, 'utf8');
+}
+
+function parseMessagesFromBuffer(buf: Buffer): [any[], Buffer] {
+  const messages: any[] = [];
+  let current = buf;
+
+  while (true) {
+    const headerEnd = current.indexOf('\r\n\r\n');
+    if (headerEnd === -1) break;
+
+    const header = current.subarray(0, headerEnd).toString('utf8');
+    const clMatch = header.match(/Content-Length:\s*(\d+)/i);
+    if (!clMatch) {
+      current = current.subarray(headerEnd + 4);
+      continue;
+    }
+
+    const contentLength = parseInt(clMatch[1], 10);
+    const bodyStart = headerEnd + 4;
+    if (current.length < bodyStart + contentLength) break;
+
+    const bodyBuffer = current.subarray(bodyStart, bodyStart + contentLength);
+    try {
+      const parsed = JSON.parse(bodyBuffer.toString('utf8'));
+      messages.push(parsed);
+    } catch {}
+
+    current = current.subarray(bodyStart + contentLength);
+  }
+
+  return [messages, current];
+}
+
+// ==========================================
+// 6. SERVER LIFECYCLE & PROCESS MANAGEMENT
+// ==========================================
+
+function getServerKey(language: string, workspacePath: string): string {
+  const l = language.toLowerCase();
+  const lang = ALIASES[l] ?? l;
+  const root = canonicalFsPath(workspacePath);
+  return `${lang}:${IS_WIN ? root.toLowerCase() : root}`;
+}
+
+const failedServers = new Map<string, number>(); // key -> timestamp of last failure
+let shuttingDown = false;
+const restartCount = new Map<string, number>();
+const spawningServers = new Map<string, Promise<ServerState | null>>(); // key -> active spawn promise
+// ----------------------------------------------------------------------------
+// Process-tree teardown. On Windows a Java LSP is spawned inside a cmd.exe
+// wrapper when we use `shell: true`, so `proc.kill('SIGTERM')` only kills the
+// wrapper and leaks the JVM. taskkill /T walks the whole tree.
+// ----------------------------------------------------------------------------
+function killTree(proc: ChildProcess) {
+  if (!proc.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    } else {
+      proc.kill('SIGKILL');
+    }
+  } catch {}
+}
+
+function killPidTree(pid: number): void {
+  try {
+    if (IS_WIN) execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    else process.kill(pid, 'SIGKILL');
+  } catch {}
+}
+
+function pidIsJdtls(pid: number, dataDir: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (IS_WIN) execFile('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 4000 }, (e, so) => resolve(!e && /java/i.test(String(so))));
+    else execFile('ps', ['-p', String(pid), '-o', 'command='], { timeout: 3000 }, (e, so) => resolve(!e && String(so).includes(dataDir)));
+  });
+}
+
+// Kill java.exe processes still holding a specific JDT.LS data dir (e.g. after a
+// Vite restart orphaned them, leaving a stale .lock and exit code 13 next boot).
+function killOrphanedJdtls(dataDir: string): Promise<void> {
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      const needle = dataDir.replace(/'/g, "''").replace(/([\[\]])/g, '`$1');
+      execFile('powershell', ['-NoProfile', '-Command',
+        `Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'java*' -and $_.CommandLine -like '*${needle}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`],
+        { windowsHide: true, timeout: 8000 }, () => resolve());
+    } else {
+      execFile('pkill', ['-f', dataDir], { timeout: 3000 }, () => resolve());
+    }
+  });
+}
+
+/** Resolves true when the binary actually starts (rejects rustup proxy shims with a missing component, broken installs...). */
+function runsOk(bin: string, args: string[] = ['--version']): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(bin, args, { windowsHide: true, timeout: 8000 }, (err) => resolve(!err));
+  });
+}
+
+/** Equinox writes the real startup failure to <configuration>/<timestamp>.log and the workspace to .metadata/.log. */
+function readStartupLog(dirs: Array<string | undefined>): string {
+  let out = '';
+  for (const d of dirs) {
+    if (!d) continue;
+    try {
+      const files = fs.readdirSync(d).filter((f) => f.endsWith('.log')).map((f) => path.join(d, f));
+      files.push(path.join(d, '.metadata', '.log'));
+      const newest = files.filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+      if (newest) out += '\n' + fs.readFileSync(newest, 'utf8').slice(-6000);
+    } catch {}
+  }
+  return out;
+}
+
+function classifyExit(_code: number | null, text: string): 'jdk' | 'lock' | 'bundles' | 'corrupt' {
+  if (/UnsupportedClassVersionError|class file version|requires Java|Unsupported major\.minor/i.test(text)) return 'jdk';
+  // OSGi drops bundles whose osgi.ee (Java version) isn't satisfied and then can't find the application
+  if (/could not be found in the registry|org\.eclipse\.jdt\.ls\.core\.id1|Missing requirement.*osgi\.ee|osgi\.ee=JavaSE/i.test(text)) return 'bundles';
+  if (/Could not acquire the workspace lock|workspace (?:is )?(?:already )?(?:in use|locked)|\.metadata[\\/]\.lock/i.test(text)) return 'lock';
+  return 'corrupt';        // exit 13 without evidence of a lock: corrupt cache / bad agent / bad bundle
+}
+
+function explainExit(code: number | null, tail: string, logText = ''): string {
+  const text = `${tail}\n${logText}`;
+  const kind = classifyExit(code, text);
+  const need = javaLspRequiredVersion();
+  if (kind === 'jdk') return `JDT.LS needs a newer JDK (${need || 21}+). Set JAVA_HOME or the JDK in Settings.`;
+  if (kind === 'bundles') return `JDT.LS could not resolve its bundles${need ? ` (they require JDK ${need}+)` : ''}. Re-detecting the JDK and retrying with a clean cache.`;
+  if (kind === 'lock') return 'Workspace locked by another JDT.LS process (retrying).';
+  const lines = text.split('\n').map((l) => l.trim())
+    .filter((l) => /(!MESSAGE|Exception|Error|Unresolved|Caused by|requirement)/.test(l) && !/^INFO/.test(l));
+  const why = lines.slice(-2).join(' ') || tail.split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' ');
+  return `Server exited (code ${code}). ${why}`.slice(0, 300);
+}
+
+/** Resolve a dotted settings section ("java.completion") out of a settings object. */
+function getSetting(settings: LspSettings | undefined, section: string): any {
+  if (!settings) return undefined;
+  if (!section) return settings;
+  let node: any = settings;
+  for (const part of section.split('.')) {
+    if (node && typeof node === 'object' && part in node) node = node[part];
+    else return undefined;
+  }
+  return node;
+}
+
+/**
+ * True only when a server is spawned AND its project has finished importing.
+ * Callers use this to decide whether to wait for real results or fall back fast.
+ */
+export function isLspReady(language: string, filePath: string, workspacePath: string): boolean {
+  const s = serverMap.get(getServerKey(language, findProjectRoot(filePath, workspacePath, language)));
+  return !!(s && s.initialized && s.ready);
+}
+
+export function isLspStarting(language: string, filePath: string, workspacePath: string): boolean {
+  const key = getServerKey(language, findProjectRoot(filePath, workspacePath, language));
+  const s = serverMap.get(key);
+  return spawningServers.has(key) || hibernated.has(langKeyOf(language)) || !!(s && (!s.initialized || !s.ready));
+}
+const RETRY_COOLDOWN_MS = 15000;
+const failCounts = new Map<string, number>();   // consecutive spawn failures per server key (drives backoff)
+const coldWaited = new Set<string>();           // keys for which one completion already waited for the boot
+const lombokRetried = new Set<string>();
+const lockRetried = new Set<string>();
+const cleanBoot = new Set<string>();                    // workspaces whose next JDT.LS start wipes .metadata + config copy
+const cleanBootTried = new Set<string>();
+const retrying = new Set<string>();                     // languages that are auto-recovering (status shows "Starting", not "Failed")
+const exitWaiters = new Map<string, Promise<void>>();   // a new spawn waits until the previous JVM is really gone
+const lockedWorkspaces = new Set<string>();
+
+/** Called when Settings change or a project is (re)opened: forget cooldowns so servers retry immediately. */
+export function resetLspFailures(): void {
+  failedServers.clear();
+  failCounts.clear();
+  coldWaited.clear();
+  lastErrors.clear();
+  lombokRetried.clear();
+  cleanBootTried.clear();
+}
+function handleServerRequest(state: ServerState, msg: any): void {
+  const respond = (result: any) => {
+    try {
+      state.proc.stdin!.write(encodeMessage({ jsonrpc: '2.0', id: msg.id, result }));
+    } catch {}
+  };
+
+  switch (msg.method) {
+    case 'client/registerCapability':
+    case 'client/unregisterCapability':
+      respond(null);
+      break;
+
+    case 'window/workDoneProgress/create':
+      respond(null);
+      break;
+
+    case 'workspace/workspaceFolders':
+      respond([{ uri: filePathToUri(state.workspacePath), name: path.basename(state.workspacePath) }]);
+      break;
+
+    case 'workspace/configuration': {
+      // Server-polled settings. Answer from the SAME settings object we passed in
+      // `initializationOptions`, so JDT.LS / pyright / tailwind never receive an
+      // empty object that would silently reset the preferences set at init time.
+      const items = msg.params?.items ?? [];
+      const result = items.map((item: any) => {
+        const section = item.section || '';
+        const fromSettings = getSetting(state.settings, section);
+        if (fromSettings !== undefined && fromSettings !== null &&
+            !(typeof fromSettings === 'object' && !Array.isArray(fromSettings) && Object.keys(fromSettings).length === 0)) {
+          return fromSettings;
+        }
+        if (section.startsWith('python')) {
+          return { analysis: { autoSearchPaths: true, useLibraryCodeForTypes: true, diagnosticMode: 'workspace' } };
+        }
+        if (section.startsWith('tailwindCSS')) {
+          return {
+            classAttributes: ['class', 'className', 'clsx', 'twMerge', 'cva', 'classes', 'classNames'],
+            emmetCompletions: false,
+            includeLanguages: {},
+          };
+        }
+        return {};
+      });
+      respond(result);
+      break;
+    }
+
+    case 'workspace/applyEdit': {
+      // Only while a code-action command runs: capture the edit and hand it to the editor.
+      const ch = workspaceEditToChanges(msg.params?.edit);
+      if (state.editSink && ch) { state.editSink.push(ch); respond({ applied: true }); }
+      else respond({ applied: false });
+      break;
+    }
+
+    default:
+      respond(null);
+  }
+}
+
+// Client capabilities advertised during `initialize`. Kept as a constant so the
+// same object is used for every language server (window.workDoneProgress lets
+// JDT.LS report real import progress via $/progress).
+/** The ONE legend the editor understands. Every server's tokens are remapped onto it (single source of truth, fetched by the client). */
+export const SEMANTIC_LEGEND = {
+  tokenTypes: ['namespace', 'class', 'enum', 'interface', 'struct', 'typeParameter', 'type', 'parameter', 'variable', 'property',
+    'enumMember', 'event', 'function', 'method', 'macro', 'decorator', 'annotation', 'label'],
+  tokenModifiers: ['declaration', 'definition', 'readonly', 'static', 'deprecated', 'abstract', 'async', 'modification', 'documentation', 'defaultLibrary'],
+};
+// server-specific names -> canonical names
+const SEMANTIC_ALIASES: Record<string, string> = {
+  record: 'class', typeAlias: 'type', builtinType: 'type', union: 'type', trait: 'interface', lifetime: 'typeParameter',
+  selfTypeKeyword: 'type', selfKeyword: 'variable', enumConstant: 'enumMember', constParameter: 'parameter',
+  derive: 'decorator', attribute: 'decorator', unresolvedReference: 'variable',
+};
+
+const CLIENT_CAPABILITIES = {
+  textDocument: {
+    semanticTokens: {
+      dynamicRegistration: false,
+      requests: { range: false, full: true },
+      tokenTypes: SEMANTIC_LEGEND.tokenTypes,
+      tokenModifiers: SEMANTIC_LEGEND.tokenModifiers,
+      formats: ['relative'],
+      overlappingTokenSupport: false,
+      multilineTokenSupport: false,
+    },
+    synchronization: { dynamicRegistration: false, willSave: false, willSaveWaitUntil: false, didSave: true },
+    completion: {
+      dynamicRegistration: false,
+      completionItem: {
+        snippetSupport: true,
+        commitCharactersSupport: true,
+        documentationFormat: ['markdown', 'plaintext'],
+        deprecatedSupport: true,
+        preselectSupport: true,
+        labelDetailsSupport: true,
+        resolveSupport: { properties: ['documentation', 'detail', 'additionalTextEdits'] },
+      },
+      contextSupport: true,
+    },
+    hover: { dynamicRegistration: false, contentFormat: ['markdown', 'plaintext'] },
+    signatureHelp: {
+      dynamicRegistration: false,
+      signatureInformation: {
+        documentationFormat: ['markdown', 'plaintext'],
+        parameterInformation: { labelOffsetSupport: true },
+      },
+    },
+    definition: { dynamicRegistration: false },
+    implementation: { dynamicRegistration: false },
+    typeDefinition: { dynamicRegistration: false },
+    references: { dynamicRegistration: false },
+    documentHighlight: { dynamicRegistration: false },
+    foldingRange: { dynamicRegistration: false },
+    selectionRange: { dynamicRegistration: false },
+    documentLink: { dynamicRegistration: false },
+    inlayHint: { dynamicRegistration: false },
+    codeAction: {
+      dynamicRegistration: false,
+      codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix', 'refactor', 'refactor.extract', 'refactor.inline', 'refactor.rewrite', 'refactor.move', 'source', 'source.organizeImports', 'source.fixAll'] } },
+      isPreferredSupport: true,
+      dataSupport: true,
+      resolveSupport: { properties: ['edit'] },
+    },
+    formatting: { dynamicRegistration: false },
+    rangeFormatting: { dynamicRegistration: false },
+    colorProvider: { dynamicRegistration: false },
+    rename: { dynamicRegistration: false },
+    documentSymbol: { dynamicRegistration: false, hierarchicalDocumentSymbolSupport: true },
+    publishDiagnostics: { relatedInformation: true },
+  },
+  workspace: {
+    applyEdit: true,
+    workspaceFolders: true,
+    configuration: true,
+    didChangeConfiguration: { dynamicRegistration: false },
+    didChangeWatchedFiles: { dynamicRegistration: true },
+    symbol: { dynamicRegistration: false },
+    fileOperations: { dynamicRegistration: false, willRename: true },
+  },
+  window: { workDoneProgress: true },
