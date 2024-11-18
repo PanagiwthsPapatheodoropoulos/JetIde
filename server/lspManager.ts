@@ -1198,3 +1198,403 @@ const CLIENT_CAPABILITIES = {
     fileOperations: { dynamicRegistration: false, willRename: true },
   },
   window: { workDoneProgress: true },
+};
+
+/** Read the project's declared Java version from Maven/Gradle build files. */
+function detectProjectJavaVersion(root: string): number {
+  for (const f of ['pom.xml', 'build.gradle', 'build.gradle.kts']) {
+    try {
+      const t = fs.readFileSync(path.join(root, f), 'utf8');
+      const m = t.match(/<(?:maven\.compiler\.release|java\.version|maven\.compiler\.source|maven\.compiler\.target|release)>\s*(?:1\.)?(\d+)/)
+        || t.match(/(?:sourceCompatibility|targetCompatibility|JavaVersion\.VERSION_|jvmToolchain\(|JavaLanguageVersion\.of\()\D*(?:1[._])?(\d+)/);
+      if (m) return parseInt(m[1], 10);
+    } catch {}
+  }
+  return 0;
+}
+
+async function projectImportsAwt(root: string): Promise<boolean> {
+  try {
+    return (await searchWorkspaceFiles(root, String.raw`^\s*import\s+(?:static\s+)?(?:java\.awt|javax\.swing)\.`, true, true, '*.java', 1)).length > 0;
+  } catch { return false; }
+}
+
+/** ~/.jetide/jdtls-data|config/<hash> grew forever (one per workspace, one more per "locked" run). Drop what is untouched for N days. */
+export function pruneStaleJdtlsData(maxAgeDays = 30): void {
+  const base = path.join(os.homedir(), '.jetide');
+  const live = new Set([...serverMap.values()].flatMap((s) => [s.dataDir, s.cfgDir].filter(Boolean) as string[]));
+  for (const sub of ['jdtls-data', 'jdtls-config']) {
+    let names: string[] = [];
+    try { names = fs.readdirSync(path.join(base, sub)); } catch { continue; }
+    for (const n of names) {
+      const dir = path.join(base, sub, n);
+      if (live.has(dir)) continue;
+      try {
+        let newest = fs.statSync(dir).mtimeMs;
+        try { newest = Math.max(newest, fs.statSync(path.join(dir, '.metadata')).mtimeMs); } catch {}   // .metadata/.lock is recreated on every start
+        if (Date.now() - newest > maxAgeDays * 86_400_000) fs.rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
+/**
+ * Build the JDT.LS settings object. Everything (JDK homes, default runtime) is
+ * discovered dynamically - nothing is a fixed path. In particular the
+ * `filteredTypes` list replaces the old "re-sort java.awt.* to the bottom" hack.
+ */
+async function buildJavaSettings(root: string): Promise<LspSettings> {
+  const runtimes = await listJavaRuntimes();            // newest first
+  const target = detectProjectJavaVersion(root);
+  // no declared version => NEWEST JDK (was the OLDEST one: `record`, `var`, text blocks become errors, `Record` gets suggested)
+  const def = (target > 0 ? [...runtimes].reverse().find((r) => r.version >= target) : undefined) ?? runtimes[0];
+  const usesAwt = await projectImportsAwt(root);
+  return {
+    java: {
+      configuration: {
+        updateBuildConfiguration: 'automatic',
+        runtimes: (() => {
+          const seen = new Set<string>();
+          const list: Array<{ name: string; path: string; default: boolean }> = [];
+          const eeName = (v: number) => (v <= 8 ? 'JavaSE-1.8' : `JavaSE-${v}`);
+          const add = (v: number, home: string, isDefault: boolean) => {
+            const name = eeName(v);
+            if (seen.has(name)) return;
+            seen.add(name);
+            list.push({ name, path: home, default: isDefault });
+          };
+          const ordered = def ? [def, ...runtimes.filter((r) => r !== def)] : runtimes;
+          for (const r of ordered) add(r.version, r.home, r === def);
+          // The project asks for an execution environment (pom: release 17). If no installed JDK has exactly that
+          // version the JRE container stays unresolved. Map every asked environment to the closest NEWER installed JDK.
+          const newest = runtimes[0]?.version ?? 0;
+          const asked = new Set<number>([8, 11, 17, 21, ...(target > 0 ? [target] : [])]);
+          for (const v of [...asked].sort((a, b) => a - b)) {
+            if (v > newest) continue;
+            const host = [...runtimes].reverse().find((r) => r.version >= v);   // runtimes is newest-first
+            if (host) add(v, host.home, false);
+          }
+          return list;
+        })(),
+      },
+      completion: {
+        enabled: true,
+        guessMethodArguments: 'insertBestGuessedArguments',
+        matchCase: 'firstLetter',      // like IntelliJ: typing `record` never offers / inserts `Record`
+        maxResults: 200,
+        // java.awt is only hidden when the project never imports AWT / Swing (it used to be hidden for everybody)
+        filteredTypes: ['com.sun.*', 'sun.*', 'jdk.*', 'org.graalvm.*', 'io.micrometer.shaded.*', ...(usesAwt ? [] : ['java.awt.*'])],
+      },
+      import: {
+        maven: { enabled: true },
+        gradle: { enabled: true },
+        generatesMetadataFilesAtProjectRoot: false,   // no .project / .classpath / .settings in your repo
+        // **/.jetide/** matters: decompiled .java files are written there and must
+        // not be indexed as project sources by JDT.LS.
+        exclusions: ['**/node_modules/**', '**/.git/**', '**/.jetide/**', '**/target/**', '**/build/**'],
+      },
+      signatureHelp: { enabled: true, description: { enabled: true } },
+      autobuild: { enabled: true },
+      semanticTokens: { enabled: true },
+      inlayHints: {
+        parameterNames: { enabled: 'all' },
+      },
+      maven: { downloadSources: false },
+      eclipse: { downloadSources: false },
+    },
+  };
+}
+
+/** Non-Java initializationOptions (ts/js/python/tailwind). */
+let schemaStoreCache: Array<{ fileMatch: string[]; url: string }> | null = null;
+async function loadSchemaStore(): Promise<Array<{ fileMatch: string[]; url: string }>> {
+  if (schemaStoreCache) return schemaStoreCache;
+  const file = path.join(os.homedir(), '.jetide', 'lsp', 'schemastore.json');
+  try {
+    if (fs.existsSync(file) && Date.now() - fs.statSync(file).mtimeMs < 7 * 86_400_000) {
+      return (schemaStoreCache = JSON.parse(fs.readFileSync(file, 'utf8')));
+    }
+  } catch {}
+  try {
+    const url = 'https://www.schemastore.org/api/json/catalog.json';
+    let r = await httpsGetBuffer(url, 8 * 1024 * 1024, 15000);
+    if (r.status >= 300 && r.status < 400 && r.location) r = await httpsGetBuffer(new URL(r.location, url).href, 8 * 1024 * 1024, 15000);
+    if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+    const list = (JSON.parse(r.body.toString('utf8')).schemas || [])
+      .filter((s: any) => s.url && Array.isArray(s.fileMatch) && s.fileMatch.length)
+      .map((s: any) => ({ fileMatch: s.fileMatch, url: s.url }));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(list));
+    return (schemaStoreCache = list);
+  } catch {
+    try { return (schemaStoreCache = JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { return []; }
+  }
+}
+
+async function buildOtherInitOptions(
+  language: string,
+  workspacePath: string,
+  cmd: { env?: Record<string, string> }
+): Promise<LspSettings | null> {
+  const lang = language.toLowerCase();
+  const extra = extraFor(language);
+  if (extra) return extra.initOptions ? extra.initOptions({ root: workspacePath, tsLib: findTsserverLibPath(workspacePath) }) : null;
+  if (['typescript', 'javascript', 'typescriptreact', 'javascriptreact'].includes(lang)) {
+    return {
+      hostInfo: 'jetide',
+      maxTsServerMemory: 1536,                 // tsserver is the real memory hog, not the LSP wrapper
+      tsserver: tsserverOption(workspacePath),
+      preferences: {
+        includeCompletionsForModuleExports: true,           // auto-import suggestions
+        includeCompletionsForImportStatements: true,        // suggestions inside `import { | } from`
+        includeCompletionsWithInsertText: true,
+        includeCompletionsWithSnippetText: true,
+        includeCompletionsWithClassMemberSnippets: true,
+        includeCompletionsWithObjectLiteralMethodSnippets: true,
+        includeAutomaticOptionalChainCompletions: true,
+        allowIncompleteCompletions: true,
+        importModuleSpecifierPreference: 'shortest',
+        providePrefixAndSuffixTextForRename: true,
+        includeInlayParameterNameHints: 'all',
+        includeInlayParameterNameHintsWhenArgumentMatchesName: false,
+        includeInlayFunctionParameterTypeHints: true,
+        includeInlayVariableTypeHints: true,
+        includeInlayPropertyDeclarationTypeHints: true,
+        includeInlayFunctionLikeReturnTypeHints: true,
+        includeInlayEnumMemberValueHints: true,
+      },
+    };
+  }
+  if (lang === 'python') {
+    // Pyright asks for "python" and "python.analysis" as separate sections; both are served from this object.
+    return {
+      python: {
+        pythonPath: cmd.env?.JETIDE_PYTHON_PATH || undefined,
+        analysis: { autoSearchPaths: true, useLibraryCodeForTypes: true, diagnosticMode: 'openFilesOnly', typeCheckingMode: 'basic' },
+      },
+    };
+  }
+  if (lang === 'html') {
+    return { provideFormatter: true, embeddedLanguages: { css: true, javascript: true }, configurationSection: ['html', 'css', 'javascript'] };
+  }
+  if (['css', 'scss', 'less'].includes(lang)) {
+    const lint = { lint: { unknownAtRules: 'ignore' } };    // @tailwind / @apply / @layer are valid
+    return { provideFormatter: true, css: lint, scss: lint, less: lint };
+  }
+  if (lang === 'json') {
+    const schemas = await Promise.race([loadSchemaStore(), new Promise<never[]>((r) => setTimeout(() => r([]), 4000))]);
+    return { provideFormatter: true, json: { validate: { enable: true }, schemas } };
+  }
+  if (lang === 'yaml') {
+    return { yaml: { validate: true, completion: true, hover: true, format: { enable: true }, schemaStore: { enable: true, url: 'https://www.schemastore.org/api/json/catalog.json' } } };
+  }
+  if (['tailwindcss', 'tailwind'].includes(lang)) {
+    return {
+      tailwindCSS: {
+        classAttributes: ['class', 'className', 'clsx', 'twMerge', 'cva', 'classes', 'classNames'],
+        emmetCompletions: false,
+      },
+    };
+  }
+  return null;
+}
+/** A setting changed outside the editor (e.g. a database connection was added): push fresh settings to running servers. */
+export async function refreshServerSettings(languages: string[]): Promise<void> {
+  const wanted = new Set(languages.map(langKeyOf));
+  for (const state of serverMap.values()) {
+    if (!state.initialized || !wanted.has(langKeyOf(state.language))) continue;
+    try {
+      const s = await buildOtherInitOptions(state.language, state.workspacePath, {});
+      if (!s) continue;
+      state.settings = s;
+      sendNotification(state, 'workspace/didChangeConfiguration', { settings: s });
+    } catch {}
+  }
+}
+
+/** Interactive requests (hover, signature...) must never sit behind a 60s JDT.LS boot. */
+function getServerWithin(language: string, root: string, ms: number): Promise<ServerState | null> {
+  return Promise.race([
+    getOrSpawnServer(language, root),
+    new Promise<null>((r) => setTimeout(() => r(null), ms)),
+  ]);
+}
+
+async function getOrSpawnServer(language: string, workspacePath: string): Promise<ServerState | null> {
+  workspacePath = canonicalFsPath(workspacePath);
+  const key = getServerKey(language, workspacePath);
+  const inflight = spawningServers.get(key);          // checked first: a booting server is not "existing but uninitialised"
+  if (inflight) return inflight;
+  const existing = serverMap.get(key);
+  if (existing) {
+    if (existing.initPromise) await existing.initPromise;
+    return existing.initialized ? existing : null;
+  }
+  const failedAt = failedServers.get(key);
+  const failures = failCounts.get(key) || 0;
+  const cooldown = Math.min(RETRY_COOLDOWN_MS * 2 ** Math.max(0, failures - 1), 5 * 60_000);
+  if (failedAt && Date.now() - failedAt < cooldown) return null;
+
+  const p = (async () => {
+    const dying = exitWaiters.get(key);
+    if (dying && !serverMap.has(key)) await Promise.race([dying, new Promise((r) => setTimeout(r, 8000))]);
+    let s = await spawnServer(language, workspacePath, key);
+    // Lombok agent crashed JDT.LS at boot: retry once right away without it (no cooldown)
+    if (!s && lombokBroken.has(workspacePath) && !lombokRetried.has(key)) {
+      lombokRetried.add(key);
+      failedServers.delete(key);
+      s = await spawnServer(language, workspacePath, key);
+    }
+    if (s) failCounts.delete(key); else failCounts.set(key, failures + 1);
+    return s;
+  })().finally(() => { spawningServers.delete(key); emitStatus(); });
+  spawningServers.set(key, p);
+  emitStatus();
+  return p;
+}
+
+async function spawnServer(language: string, workspacePath: string, key: string): Promise<ServerState | null> {
+  const lk = langKeyOf(language);
+  hibernated.delete(lk);
+  const isJava = language.toLowerCase() === 'java';
+
+  const cmd = await resolveServerCommand(language, workspacePath);
+  if (!cmd) {
+    lastErrors.set(lk, lastErrors.get(lk) || `No ${language} language server available`);
+    failedServers.set(key, Date.now());
+    return null;
+  }
+
+  if (cmd.binary === 'node') {
+    cmd.binary = process.execPath;
+    const env: Record<string, string> = { ...(cmd.env || {}) };
+    if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+    // NODE_OPTIONS (not argv) so tsserver, which typescript-language-server forks, inherits the cap too.
+    const heapMb = extraFor(language)?.heapMb ?? ({ typescript: 1024, python: 1024, tailwindcss: 768 } as Record<string, number>)[langKeyOf(language)] ?? 512;
+    const inherited = process.env.NODE_OPTIONS || '';
+    env.NODE_OPTIONS = /--max-old-space-size/.test(inherited) ? inherited : `${inherited} --max-old-space-size=${heapMb}`.trim();
+    cmd.env = env;
+  }
+  let proc: ChildProcess;
+  try {
+    const sp = resolveSpawn(cmd.binary, cmd.args);
+    proc = spawn(sp.file, sp.args, {
+      cwd: workspacePath,
+      env: { ...process.env, ...(cmd.env || {}) },
+      windowsHide: true,
+      windowsVerbatimArguments: sp.verbatim,
+    });
+  } catch (e: any) {
+    lastErrors.set(lk, `Failed to spawn ${cmd.name}: ${e.message}`);
+    failedServers.set(key, Date.now());
+    return null;
+  }
+  if (!proc.stdout || !proc.stdin) { killTree(proc); return null; }
+  proc.stdin.on('error', () => {});         // EPIPE after the server dies must not take the backend down
+  if (cmd.dataDir && proc.pid) { try { fs.writeFileSync(path.join(cmd.dataDir, '.jetide-pid'), String(proc.pid)); } catch {} }
+
+  const state: ServerState = {
+    language, workspacePath, proc,
+    pendingRequests: new Map(), openedUris: new Set(), docs: new Map(), msgId: 1,
+    buffer: Buffer.alloc(0), initialized: false, ready: false,
+    stderrTail: [], spawnedAt: Date.now(), lastUsed: Date.now(), usedLombok: !!cmd.usedLombok, progressTokens: new Set(),
+  };
+  serverMap.set(key, state);
+  state.dataDir = cmd.dataDir;
+  state.cfgDir = cmd.cfgDir;
+  exitWaiters.set(key, new Promise<void>((r) => proc.once('exit', () => r())));
+
+  proc.stdout.on('data', (chunk: Buffer) => {
+    state.buffer = Buffer.concat([state.buffer, chunk]);
+    const [messages, rest] = parseMessagesFromBuffer(state.buffer);
+    state.buffer = rest;
+    for (const msg of messages) {
+      if (msg.id !== undefined && !msg.method && state.pendingRequests.has(msg.id)) {
+        const pending = state.pendingRequests.get(msg.id)!;
+        state.pendingRequests.delete(msg.id);
+        clearTimeout(pending.timer);
+        if (pending.t0 && pending.method) recordLatency(state, pending.method, Date.now() - pending.t0);   // real answers only (not cancellations)
+        if (msg.error && msg.error.code !== -32800 && msg.error.code !== -32801) {   // cancelled / content modified are normal
+          const errText = `${msg.error.message ?? ''} ${String(msg.error.data ?? '')}`;
+          if (pending.method && (msg.error.code === -32601 || /Unhandled method|Method not found|UnsupportedOperationException/i.test(errText))) {
+            // this server simply cannot do it: remember, stay silent, never ask again
+            (state.brokenMethods ??= new Set()).add(pending.method);
+          } else {
+            const sig = `${pending.method}|${String(msg.error.data ?? msg.error.message).slice(0, 120)}`;
+            if ((warnedAt.get(sig) ?? 0) + 30_000 < Date.now()) {
+              warnedAt.set(sig, Date.now());
+              console.warn(`[lsp ${key}] ${pending.method ?? 'request'} failed:`, String(msg.error.message).slice(0, 160), '|', String(msg.error.data ?? '').split(/\r?\n/)[0].slice(0, 200));
+            }
+          }
+        }
+        pending.resolve(msg.error ? null : (msg.result ?? null));
+      } else if (msg.id !== undefined && msg.method) {
+        handleServerRequest(state, msg);
+      } else if (msg.method === 'textDocument/publishDiagnostics' && msg.params) {
+        const fp = uriToFilePath(msg.params.uri);
+        if (/[\\/](?:\.jetide|node_modules|site-packages)[\\/]/.test(fp)) continue;   // read-only library sources never produce Problems
+        let diags = msg.params.diagnostics || [];
+        // Lombok-generated constructors trip a bogus "Flexible Constructor Bodies" error on mismatched ECJ builds
+        if (state.usedLombok && /\blombok\b/.test(state.docs.get(msg.params.uri)?.text ?? '')) {
+          diags = diags.filter((d: any) => !/Flexible Constructor Bodies/i.test(String(d.message)));
+        }
+        fileDiagnostics.set(fsKey(fp), diags);
+        diagnosticPaths.set(fsKey(fp), fp);
+        diagnosticsListeners.forEach((l) => { try { l(msg.params.uri, fp, diags); } catch {} });
+      } else if (msg.method === 'language/status' && msg.params) {
+        // JDT.LS readiness signal (ServiceReady / Started) + progress messages.
+        const { type, message } = msg.params;
+        if (message) state.progress = message;
+        if (type === 'ServiceReady' || type === 'Started' || message === 'Ready') {
+          state.ready = true;
+          state.progress = undefined;
+          primeServer(state);
+        }
+        if (type === 'Error') lastErrors.set(lk, message || 'language server error');
+        emitStatus();
+      } else if (msg.method === '$/progress' && msg.params?.value) {
+        const v = msg.params.value;
+        const tok = msg.params.token;
+        if (v.kind === 'begin') state.progressTokens.add(tok);
+        if (v.kind === 'end') {
+          state.progressTokens.delete(tok);
+          state.progress = undefined;
+          // all work-done progress finished and nothing new started for 2.5s => the project is imported (ServiceReady is not always sent)
+          if (!state.ready && state.initialized && state.progressTokens.size === 0) {
+            setTimeout(() => {
+              if (serverMap.get(key) === state && !state.ready && state.progressTokens.size === 0) { state.ready = true; primeServer(state); emitStatus(); }
+            }, 2500);
+          }
+        } else {
+          state.progress = [v.title, v.message, v.percentage != null ? `${v.percentage}%` : ''].filter(Boolean).join(' ');
+        }
+        emitStatus();
+      }
+    }
+  });
+
+  proc.stderr?.on('data', (chunk: Buffer) => {
+    state.stderrTail.push(...chunk.toString('utf8').split(/\r?\n/).filter(Boolean));
+    if (state.stderrTail.length > 60) state.stderrTail.splice(0, state.stderrTail.length - 60);
+  });
+
+  let gone = false;
+  const onGone = (code: number | null, reason?: string) => {
+    if (gone) return;
+    gone = true;
+    coldWaited.delete(key);
+    if (state.dataDir) fs.rmSync(path.join(state.dataDir, '.jetide-pid'), { force: true });   // clean exit: nothing to reap next time
+    for (const [, p] of state.pendingRequests) { clearTimeout(p.timer); p.resolve(null); }
+    state.pendingRequests.clear();
+    if (serverMap.get(key) === state) serverMap.delete(key);
+    if (stoppedOnPurpose.has(state)) { emitStatus(); return; }        // pruned / restarted by us: no crash handling, no auto-restart
+    const tail = state.stderrTail.join('\n');
+    const logText = isJava && !state.initialized ? readStartupLog([state.dataDir, state.cfgDir]) : '';
+    const kind = classifyExit(code, `${tail}\n${logText}`);
+    const lockedWorkspace = kind === 'lock';
+    if (kind === 'bundles' || kind === 'jdk') invalidateJavaRuntimeCache();   // next spawn re-scans / downloads the right JDK
+    if (!state.initialized) lastErrors.set(lk, reason || explainExit(code, tail, logText));
+    if (isJava && !state.initialized && (kind === 'corrupt' || kind === 'bundles') && !lockedWorkspaces.has(workspacePath)) {
+      if (cleanBootTried.has(key)) { lockedWorkspaces.add(workspacePath); lombokBroken.add(workspacePath); }
+      else cleanBootTried.add(key);
+      cleanBoot.add(workspacePath);
