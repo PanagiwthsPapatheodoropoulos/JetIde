@@ -1598,3 +1598,403 @@ async function spawnServer(language: string, workspacePath: string, key: string)
       if (cleanBootTried.has(key)) { lockedWorkspaces.add(workspacePath); lombokBroken.add(workspacePath); }
       else cleanBootTried.add(key);
       cleanBoot.add(workspacePath);
+      retrying.add(lk);
+      setTimeout(() => {
+        retrying.delete(lk); failedServers.delete(key); failCounts.delete(key); lastErrors.delete(lk);
+        void getOrSpawnServer(language, workspacePath);
+      }, 800);
+    } else if (lockedWorkspace && !state.initialized && !lockedWorkspaces.has(workspacePath)) {
+      // 1st failure: spawn again (reaps the orphan). 2nd failure: boot on a private data dir so no orphan can block us.
+      if (lockRetried.has(key)) lockedWorkspaces.add(workspacePath);
+      lockRetried.add(key);
+      setTimeout(() => lockRetried.delete(key), 60_000).unref?.();
+      setTimeout(() => {
+        failedServers.delete(key);
+        failCounts.delete(key);
+        lastErrors.delete(lk);
+        void getOrSpawnServer(language, workspacePath);
+      }, 1500);
+    } else if (!lockedWorkspace && state.usedLombok && !state.initialized && Date.now() - state.spawnedAt < 30000) {
+      // A Lombok java-agent that crashed JDT.LS at boot: retry once without it (never blamed for a lock any more).
+      lombokBroken.add(workspacePath);
+      failedServers.delete(key);
+    } else {
+      failedServers.set(key, Date.now());
+      // crashed after a good start: bring it back transparently (max 3 times / 10 min)
+      if (state.initialized && !shuttingDown) {
+        const n = (restartCount.get(key) || 0) + 1;
+        restartCount.set(key, n);
+        setTimeout(() => restartCount.delete(key), 10 * 60_000).unref?.();
+        if (n <= 3) setTimeout(() => { failedServers.delete(key); void getOrSpawnServer(language, workspacePath); }, 1500);
+      }
+    }
+    emitStatus();
+  };
+  proc.on('exit', (code) => onGone(code));
+  proc.on('error', (err) => { onGone(null, `Process error: ${err.message}`); });
+  let javaSettings: LspSettings | null = null;
+  let javaDebugBundle: string | null = null;
+  try {
+    javaSettings = isJava ? await buildJavaSettings(workspacePath) : null;
+    javaDebugBundle = isJava ? getCachedJavaDebugBundle() : null;
+    if (isJava && !javaDebugBundle) void ensureJavaDebugBundle().catch(() => null);   // downloads in the background, used from the next start
+    state.settings = isJava
+      ? (javaSettings as LspSettings)
+      : ((await buildOtherInitOptions(language, workspacePath, cmd)) as LspSettings);
+  } catch (err: any) {
+    killTree(proc);
+    serverMap.delete(key);
+    lastErrors.set(lk, `Failed to initialize settings for ${cmd.name}: ${err.message}`);
+    failedServers.set(key, Date.now());
+    emitStatus();
+    return null;
+  }
+
+  state.initPromise = (async () => {
+    try {
+      const init = await sendRequest(state, 'initialize', {
+        processId: process.pid,
+        clientInfo: { name: 'JetIDE', version: '1.0.0' },
+        rootUri: filePathToUri(workspacePath),
+        rootPath: workspacePath,
+        capabilities: CLIENT_CAPABILITIES,
+        workspaceFolders: [{ uri: filePathToUri(workspacePath), name: path.basename(workspacePath) }],
+        initializationOptions: isJava
+          ? {
+              settings: javaSettings,
+              bundles: javaDebugBundle ? [javaDebugBundle] : [],
+              workspaceFolders: [filePathToUri(workspacePath)],
+              extendedClientCapabilities: {
+                classFileContentsSupport: true,
+                advancedOrganizeImportsSupport: false,   // true makes JDT.LS answer with a client command that expects a chooser UI; false returns a plain edit
+              },
+            }
+          : (state.settings ?? {}),
+      }, INITIALIZE_TIMEOUT_MS);
+
+      // `sendRequest` resolves null on timeout/crash - never trust it blindly.
+      if (!init || !init.capabilities) throw new Error('initialize timed out or was rejected');
+
+      state.capabilities = init.capabilities;
+      const syncCap = init.capabilities.textDocumentSync;
+      state.incremental = (typeof syncCap === 'number' ? syncCap : syncCap?.change) === 2;
+      const semCap = init.capabilities.semanticTokensProvider;
+      if (semCap?.legend && (semCap.full === true || typeof semCap.full === 'object')) state.semanticLegend = semCap.legend;
+      sendNotification(state, 'initialized', {});
+      // Push the SAME settings we initialised with - never an empty object.
+      sendNotification(state, 'workspace/didChangeConfiguration', { settings: state.settings ?? {} });
+
+      state.initialized = true;
+      if (isJava) {
+        // Fallback so we never show "importing" forever if ServiceReady is missed.
+        setTimeout(() => {
+          if (serverMap.get(key) === state && !state.ready) { state.ready = true; emitStatus(); }
+        }, 120_000);
+      } else {
+        state.ready = true;
+      }
+      lastErrors.delete(lk);
+      return true;
+    } catch (e: any) {
+      lastErrors.set(lk, lastErrors.get(lk) || e.message);
+      return false;
+    } finally {
+      state.initPromise = undefined;
+      emitStatus();
+    }
+  })();
+
+  const ok = await state.initPromise;
+  if (!ok) {
+    killTree(proc);
+    if (serverMap.get(key) === state) serverMap.delete(key);
+    failedServers.set(key, Date.now());
+    return null;
+  }
+  emitStatus();
+  return state;
+}
+
+
+// ---- adaptive timeouts: p95 of the last 40 answers per (language, method), x2.5, clamped to [0.5x, 3x] of the caller's budget ----
+const NO_TUNE = new Set(['initialize', 'shutdown', 'workspace/executeCommand', 'java/classFileContents']);
+const latency = new BoundedMap<string, number[]>(200);
+const latKey = (s: ServerState, m: string) => `${langKeyOf(s.language)}|${m}`;
+function recordLatency(state: ServerState, method: string, ms: number): void {
+  if (NO_TUNE.has(method) || !state.ready) return;        // a cold / importing server would poison the estimate
+  const k = latKey(state, method);
+  const a = latency.get(k) ?? [];
+  a.push(ms);
+  if (a.length > 40) a.shift();
+  latency.set(k, a);
+}
+function tunedTimeout(state: ServerState, method: string, base: number): number {
+  const a = latency.get(latKey(state, method));
+  if (NO_TUNE.has(method) || !state.ready || !a || a.length < 8) return base;
+  const sorted = [...a].sort((x, y) => x - y);
+  const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)];
+  return Math.round(Math.min(base * 3, Math.max(base * 0.5, p95 * 2.5, 800)));
+}
+
+function sendRequest(
+  state: ServerState,
+  method: string,
+  params: object,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  outId?: { id: number }
+): Promise<any> {
+  return new Promise((resolve) => {
+    const id = state.msgId++;
+    state.lastUsed = Date.now();
+    if (outId) outId.id = id;
+    const msg = { jsonrpc: '2.0', id, method, params };
+    const limit = tunedTimeout(state, method, timeoutMs);
+
+    const timer = setTimeout(() => {
+      state.pendingRequests.delete(id);
+      recordLatency(state, method, limit * 1.5);             // a timeout is evidence the budget was too small
+      resolve(null);
+    }, limit);
+
+    state.pendingRequests.set(id, {
+      resolve,
+      reject: () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+      timer,
+      method,
+      t0: Date.now(),
+    });
+
+    try {
+      state.proc.stdin!.write(encodeMessage(msg));
+    } catch {
+      clearTimeout(timer);
+      state.pendingRequests.delete(id);
+      resolve(null);
+    }
+  });
+}
+
+export function cancelServerRequest(state: ServerState, id: number): void {
+  try {
+    state.proc.stdin?.write(encodeMessage({ jsonrpc: '2.0', method: '$/cancelRequest', params: { id } }));
+  } catch {}
+  const pending = state.pendingRequests.get(id);
+  if (pending) {
+    clearTimeout(pending.timer);
+    state.pendingRequests.delete(id);
+    pending.resolve(null);
+  }
+}
+
+export function cancelDocumentCompletion(language: string, filePath: string, workspacePath: string): void {
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const key = getServerKey(language, root);
+    const state = serverMap.get(key);
+    if (state && state.activeCompletionRequests) {
+      const uri = filePathToUri(filePath);
+      const prevReqId = state.activeCompletionRequests.get(uri);
+      if (typeof prevReqId === 'number') {
+        cancelServerRequest(state, prevReqId);
+        state.activeCompletionRequests.delete(uri);
+      }
+    }
+  } catch {}
+}
+
+function sendNotification(state: ServerState, method: string, params: object): void {
+  try {
+    state.proc.stdin!.write(encodeMessage({ jsonrpc: '2.0', method, params }));
+  } catch {}
+}
+
+const JSONC_FILE = /(^|[\\/])(tsconfig[^\\/]*\.json|jsconfig[^\\/]*\.json|\.eslintrc(\.json)?|\.babelrc|settings\.json|launch\.json|tasks\.json|extensions\.json|devcontainer\.json|[^\\/]+\.jsonc)$/i;
+
+function languageIdForLang(language: string, filePath?: string): string {
+  const extra = extraFor(language);
+  if (extra?.languageId && filePath) return extra.languageId(filePath);
+  if (filePath) {
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.tsx') return 'typescriptreact';
+    if (ext === '.jsx') return 'javascriptreact';
+    if (language.toLowerCase() === 'json' && JSONC_FILE.test(filePath)) return 'jsonc';
+  }
+  switch (language.toLowerCase()) {
+    case 'typescript': return 'typescript';
+    case 'typescriptreact': return 'typescriptreact';
+    case 'javascript': return 'javascript';
+    case 'javascriptreact': return 'javascriptreact';
+    case 'python': return 'python';
+    case 'java': return 'java';
+    case 'rust': return 'rust';
+    case 'go': return 'go';
+    case 'html': return 'html';
+    case 'css': return 'css';
+    case 'scss': return 'scss';
+    case 'less': return 'less';
+    case 'json': return 'json';
+    case 'c': return 'c';
+    case 'cpp': return 'cpp';
+    case 'shell': return 'shellscript';     // LSP id differs from Monaco's
+    default: return language;
+  }
+}
+
+function syncFile(state: ServerState, uri: string, languageId: string, code: string, fromDisk = false): boolean {
+  if (!fromDisk) state.lastUsed = Date.now();
+  const doc = state.docs.get(uri);
+  if (!state.openedUris.has(uri) || !doc) {
+    state.docs.set(uri, { version: 1, text: code, fromDisk });
+    sendNotification(state, 'textDocument/didOpen', {
+      textDocument: { uri, languageId, version: 1, text: code },
+    });
+    state.openedUris.add(uri);
+    return true;
+  }
+  if (!fromDisk) doc.fromDisk = false;      // an editor owns this buffer now
+  if (doc.text === code) return false;      // hover/definition/etc. no longer force a re-parse    // hover/definition/etc. no longer force a re-parse
+  sendChange(state, uri, doc, code);
+  return true;
+}
+
+function posAt(text: string, off: number): { line: number; character: number } {
+  let line = 0, last = 0;
+  for (let i = text.indexOf('\n'); i !== -1 && i < off; i = text.indexOf('\n', i + 1)) { line++; last = i + 1; }
+  return { line, character: off - last };
+}
+
+/** Sends a minimal range edit (common prefix/suffix) for big documents instead of re-sending the whole file. */
+function sendChange(state: ServerState, uri: string, doc: { version: number; text: string }, text: string): void {
+  const old = doc.text;
+  doc.version++;
+  doc.text = text;
+  let changes: any[] = [{ text }];
+  if (state.incremental && old.length > 4_000) {
+    const max = Math.min(old.length, text.length);
+    let pre = 0;
+    while (pre < max && old.charCodeAt(pre) === text.charCodeAt(pre)) pre++;
+    if (pre > 0 && old[pre - 1] === '\r') pre--;                         // never split a CRLF
+    let suf = 0;
+    while (suf < max - pre && old.charCodeAt(old.length - 1 - suf) === text.charCodeAt(text.length - 1 - suf)) suf++;
+    if (suf > 0 && old[old.length - suf] === '\n' && old[old.length - suf - 1] === '\r') suf--;
+    changes = [{
+      range: { start: posAt(old, pre), end: posAt(old, old.length - suf) },
+      text: text.slice(pre, text.length - suf),
+    }];
+  }
+  sendNotification(state, 'textDocument/didChange', { textDocument: { uri, version: doc.version }, contentChanges: changes });
+}
+
+/** Text the server already holds for a file (set by /api/lsp/sync). */
+export function cachedDocText(language: string, filePath: string, workspacePath: string): string | undefined {
+  const root = findProjectRoot(filePath, workspacePath, language);
+  return serverMap.get(getServerKey(language, root))?.docs.get(filePathToUri(filePath))?.text;
+}
+
+/** The first JDT.LS completion pays for building the type index. Pay it now, in the background. */
+function primeServer(state: ServerState): void {
+  if (state.language.toLowerCase() !== 'java') return;
+  const first = [...state.docs.entries()][0];
+  if (!first) return;
+  const [uri, doc] = first;
+  const last = Math.max(0, doc.text.split('\n').length - 1);
+  void sendRequest(state, 'textDocument/completion',
+    { textDocument: { uri }, position: { line: last, character: 0 }, context: { triggerKind: 1 } }, 30000);
+}
+
+function mapLspKind(lspKind: number): number {
+  switch (lspKind) {
+    case 1: return 18;  // Text (Monaco Text = 18)
+    case 2: return 0;   // Method (Monaco Method = 0)
+    case 3: return 1;   // Function (Monaco Function = 1)
+    case 4: return 2;   // Constructor (Monaco Constructor = 2)
+    case 5: return 3;   // Field (Monaco Field = 3)
+    case 6: return 4;   // Variable (Monaco Variable = 4)
+    case 7: return 5;   // Class (Monaco Class = 5)
+    case 8: return 7;   // Interface (Monaco Interface = 7)
+    case 9: return 8;   // Module (Monaco Module = 8)
+    case 10: return 9;  // Property (Monaco Property = 9)
+    case 11: return 12; // Unit (Monaco Unit = 12)
+    case 12: return 13; // Value (Monaco Value = 13)
+    case 13: return 15; // Enum (Monaco Enum = 15)
+    case 14: return 17; // Keyword (Monaco Keyword = 17)
+    case 15: return 27; // Snippet (Monaco Snippet = 27)
+    case 16: return 19; // Color (Monaco Color = 19)
+    case 17: return 20; // File (Monaco File = 20)
+    case 18: return 21; // Reference (Monaco Reference = 21)
+    case 19: return 23; // Folder (Monaco Folder = 23)
+    case 20: return 16; // EnumMember (Monaco EnumMember = 16)
+    case 21: return 14; // Constant (Monaco Constant = 14)
+    case 22: return 6;  // Struct (Monaco Struct = 6)
+    case 23: return 10; // Event (Monaco Event = 10)
+    case 24: return 11; // Operator (Monaco Operator = 11)
+    case 25: return 24; // TypeParameter (Monaco TypeParameter = 24)
+    default: return 4;
+  }
+}
+
+// ==========================================
+// 7. PUBLIC LSP APIS
+// ==========================================
+
+function linePrefixAt(code: string, line0: number, col0: number): string {
+  let start = 0;
+  for (let i = 0; i < line0; i++) { const nl = code.indexOf('\n', start); if (nl < 0) return ''; start = nl + 1; }
+  let end = code.indexOf('\n', start);
+  if (end < 0) end = code.length;
+  return code.slice(start, Math.min(end, start + col0)).replace(/\r$/, '');
+}
+
+export async function lspCompletion(
+  language: string,
+  filePath: string,
+  code: string,
+  line: number,
+  column: number,
+  workspacePath: string
+): Promise<LspCompletionResult> {
+  const empty: LspCompletionResult = { success: false, completions: [] };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const key = getServerKey(language, root);
+    let state = serverMap.get(key);
+    if (!state || !state.initialized) {
+      const tool = langKeyOf(language) === 'typescript' ? 'ts' : langKeyOf(language);
+      // downloading (minutes): don't stall typing, boot in background
+      if (getBootstrapStatus(tool) === 'installing') {
+        void getOrSpawnServer(language, root);
+        return empty;
+      }
+      // Already did one cold wait: if the server is now spawning or initialized, re-check state
+      // instead of immediately returning empty — this prevents falling through to the local engine
+      // (which leaks annotation completions) once the server finishes booting.
+      if (coldWaited.has(key)) {
+        const fresh = serverMap.get(key);
+        if (fresh?.initialized) {
+          state = fresh;        // server booted since the first wait — use it below
+        } else {
+          void getOrSpawnServer(language, root);  // keep the boot going
+          return empty;
+        }
+      } else {
+        coldWaited.add(key);
+        const booted = await getServerWithin(language, root, HEAVY_LANGS.has(langKeyOf(language)) ? 2500 : 9000);
+        if (!booted || !booted.initialized) return empty;
+        state = booted;
+      }
+    }
+    const stillImporting = !state.ready;         // JDT.LS answers while importing; just don't wait long
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const lspLine = Math.max(0, line - 1);
+    const lspChar = Math.max(0, column - 1);
+
+    // Fast completion: return LSP results immediately without upfront resolve latency
+    const linePrefix = linePrefixAt(code, lspLine, lspChar);
+    const isMemberAccess = /(?:\.|::)[\w$]*$/.test(linePrefix);   // x.  x.fo  Foo::  Foo::ba
+    const isDotTrigger = linePrefix.endsWith('.');
