@@ -1998,3 +1998,403 @@ export async function lspCompletion(
     const linePrefix = linePrefixAt(code, lspLine, lspChar);
     const isMemberAccess = /(?:\.|::)[\w$]*$/.test(linePrefix);   // x.  x.fo  Foo::  Foo::ba
     const isDotTrigger = linePrefix.endsWith('.');
+    const lastCh = linePrefix.slice(-1);
+    // only characters THIS server registered as triggers are sent as triggers; everything else is a plain "invoked" request
+    const serverTriggers: string[] = state.capabilities?.completionProvider?.triggerCharacters ?? ['.'];
+    const context: any = lastCh && serverTriggers.includes(lastCh)
+      ? { triggerKind: 2, triggerCharacter: lastCh }
+      : { triggerKind: 1 };
+
+    // Cancel previous in-flight completion for this document so the language server never backlogs
+    if (!state.activeCompletionRequests) state.activeCompletionRequests = new Map();
+    const prevReqId = state.activeCompletionRequests.get(uri);
+    if (typeof prevReqId === 'number') {
+      cancelServerRequest(state, prevReqId);
+      state.activeCompletionRequests.delete(uri);
+    }
+
+    const reqOut = { id: 0 };
+    const COMPLETION_TIMEOUT_MS = stillImporting ? 3500 : isMemberAccess ? 6000 : 4000;
+    let raceTimer: NodeJS.Timeout | undefined;
+    const reqPromise = sendRequest(state, 'textDocument/completion', {
+      textDocument: { uri },
+      position: { line: lspLine, character: lspChar },
+      context,
+    }, COMPLETION_TIMEOUT_MS, reqOut);
+
+    state.activeCompletionRequests.set(uri, reqOut.id);
+
+    const result = await reqPromise;       // sendRequest owns the (adaptive) timeout
+
+    if (state.activeCompletionRequests.get(uri) === reqOut.id) {
+      state.activeCompletionRequests.delete(uri);
+    }
+
+    if (!result) {
+      // slow / cancelled / errored: never let Monaco cache this as "no completions"
+      return { success: true, completions: [], isIncomplete: true };
+    }
+    const items: any[] = Array.isArray(result) ? result : (result.items ?? []);
+
+    // Items whose edit is not on the cursor line are rejected by Monaco: drop them here.
+    // Postfix templates (cast/for/nnull/sysout...) rewrite the whole receiver expression, so after a bare "."
+    // they only bury the real members. They appear once the user types a name that matches them.
+    const memberPrefix = /(?:\.|::)([\w$]*)$/.exec(linePrefix)?.[1];
+    const wordStart = lspChar - (memberPrefix?.length ?? 0);
+    const sameLine = (r: any) => !r || (r.start?.line === lspLine && r.end?.line === lspLine);
+    const usable = items.filter((item: any) => {
+      const te = item?.textEdit;
+      const range = te?.range ?? te?.replace ?? te?.insert;
+      if (item?.kind === 15 && memberPrefix === '' && range && range.start?.character < wordStart) return false;
+      if (!te) return true;
+      return te.range ? sameLine(te.range) : sameLine(te.insert) && sameLine(te.replace);
+    });
+
+    // Slim payload: the client builds everything from rawItem (the old copies tripled the response size).
+    // Snippets / postfix templates (sysout, nnull, var...) always sort after real members, like IntelliJ.
+    const completions: LspCompletionItem[] = usable.map((item: any) => ({
+      label: item.label ?? '',
+      kind: mapLspKind(item.kind ?? 1),
+      detail: item.detail,
+      sortText: item.kind === 15 ? `~${item.sortText ?? item.label ?? ''}` : item.sortText,
+      rawItem: item,
+    }));
+
+    // The server just gave real proposals and reports no running import: it IS ready, whatever the status notifications said.
+    if (!state.ready && completions.length > 0 && state.progressTokens.size === 0 && Date.now() - state.spawnedAt > 8000) {
+      state.ready = true;
+      state.progress = undefined;
+      emitStatus();
+    }
+    // An empty answer while the project is still loading/importing must not be cached by Monaco: ask it to re-query as the user types.
+    const warming = completions.length === 0 && (stillImporting || Date.now() - state.spawnedAt < 20000);
+    return { success: true, completions, isIncomplete: warming || (!Array.isArray(result) && !!result.isIncomplete) };
+  } catch (e) {
+    console.error(`[lspCompletion] Error for ${language}:`, e);
+    return empty;
+  }
+}
+
+/** Re-encodes a server's relative semantic tokens onto SEMANTIC_LEGEND. Tokens with no canonical type are dropped (Monarch colours them). */
+function remapSemanticTokens(data: number[], legend: { tokenTypes: string[]; tokenModifiers: string[] }): number[] {
+  const canon = (n: string) => SEMANTIC_ALIASES[n] ?? n;
+  const typeMap = legend.tokenTypes.map((n) => SEMANTIC_LEGEND.tokenTypes.indexOf(canon(n)));
+  const modMap = legend.tokenModifiers.map((n) => SEMANTIC_LEGEND.tokenModifiers.indexOf(n));
+  const out: number[] = [];
+  let line = 0, ch = 0, prevLine = 0, prevCh = 0;
+  for (let i = 0; i + 4 < data.length; i += 5) {
+    line += data[i];
+    ch = data[i] === 0 ? ch + data[i + 1] : data[i + 1];
+    const t = typeMap[data[i + 3]];
+    if (t === undefined || t < 0) continue;
+    let mods = 0;
+    for (let b = 0; b < modMap.length; b++) if ((data[i + 4] & (1 << b)) && modMap[b] >= 0) mods |= 1 << modMap[b];
+    out.push(line - prevLine, line === prevLine ? ch - prevCh : ch, data[i + 2], t, mods);
+    prevLine = line; prevCh = ch;
+  }
+  return out;
+}
+
+export async function lspSemanticTokens(
+  language: string, filePath: string, code: string, workspacePath: string
+): Promise<{ success: boolean; data: number[] }> {
+  const empty = { success: false, data: [] as number[] };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 1500);
+    if (!state?.semanticLegend) return empty;
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+    const r = await sendRequest(state, 'textDocument/semanticTokens/full', { textDocument: { uri } }, 6000);
+    if (!r || !Array.isArray(r.data)) return empty;
+    return { success: true, data: remapSemanticTokens(r.data, state.semanticLegend) };
+  } catch { return empty; }
+}
+
+export async function lspResolveItem(
+  language: string,
+  filePath: string,
+  workspacePath: string,
+  item: any
+): Promise<any> {
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 2000);
+    if (!state || !item) return item;
+    const raw = item.rawItem || item;
+    const resolved = await Promise.race([
+      sendRequest(state, 'completionItem/resolve', raw),
+      new Promise((r) => setTimeout(() => r(null), 2500)),
+    ]);
+    return resolved || item;
+  } catch {
+    return item;
+  }
+}
+
+export async function lspHover(
+  language: string,
+  filePath: string,
+  code: string,
+  line: number,
+  column: number,
+  workspacePath: string
+): Promise<LspHoverResult> {
+  const notFound: LspHoverResult = { found: false };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 1500);
+    if (!state) return notFound;
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const lspLine = Math.max(0, line - 1);
+    const lspChar = Math.max(0, column - 1);
+
+    const result = await sendRequest(state, 'textDocument/hover', {
+      textDocument: { uri },
+      position: { line: lspLine, character: lspChar },
+    }, 2500) as any;
+
+    if (!result || !result.contents) return notFound;
+
+    const toMd = (c: any): string => {
+      if (!c) return '';
+      if (typeof c === 'string') return c;
+      if (Array.isArray(c)) return c.map(toMd).filter(Boolean).join('\n\n');
+      if (c.language) return '```' + c.language + '\n' + c.value + '\n```';     // MarkedString
+      return c.value ?? '';
+    };
+    const markdown = toMd(result.contents).trim();
+    if (!markdown) return notFound;
+    return { found: true, markdown };
+  } catch {
+    return notFound;
+  }
+}
+
+export async function lspDefinition(
+  language: string,
+  filePath: string,
+  code: string,
+  line: number,
+  column: number,
+  workspacePath: string
+): Promise<LspDefinitionResult> {
+  const notFound: LspDefinitionResult = { found: false };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 5000);
+    if (!state) return notFound;
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const lspLine = Math.max(0, line - 1);
+    const lspChar = Math.max(0, column - 1);
+
+    const result = await sendRequest(state, 'textDocument/definition', {
+      textDocument: { uri },
+      position: { line: lspLine, character: lspChar },
+    });
+
+    if (!result) return notFound;
+    const location: any = Array.isArray(result) ? result[0] : result;
+    if (!location) return notFound;
+
+    const targetUri: string = location.targetUri ?? location.uri ?? '';
+    const range = location.targetRange ?? location.targetSelectionRange ?? location.range;
+    if (!targetUri || !range) return notFound;
+
+    if (targetUri.startsWith('jdt://')) {
+      try {
+        const classContents = await sendRequest(state, 'java/classFileContents', { uri: targetUri });
+        if (classContents && typeof classContents === 'string') {
+          // jdt://contents/<jar>/<package>/<Class>.class?=...
+          const segs = targetUri.replace(/^jdt:\/\/contents\//, '').split('?')[0].split('/').map(decodeURIComponent);
+          const rawClassName = (segs.pop() || 'DecompiledClass').replace(/\.class$/i, '');
+          const pkg = segs.pop() || 'default-package';
+          const jar = segs.pop() || 'jdk';
+          const safe = (s: string) => s.replace(/[<>:"|?*\\/]/g, '_').replace(/^\.+$/, '_');
+          const outDir = path.join(workspacePath || os.tmpdir(), '.jetide', 'libraries', 'decompiled', safe(jar), safe(pkg));
+          const libRoot = path.join(workspacePath || os.tmpdir(), '.jetide', 'libraries');
+          if (path.relative(libRoot, outDir).startsWith('..')) return notFound;
+          fs.mkdirSync(outDir, { recursive: true });
+          const decompiledPath = path.join(outDir, `${safe(rawClassName)}.java`);
+          fs.writeFileSync(decompiledPath, classContents, 'utf-8');
+          return {
+            found: true,
+            filePath: decompiledPath,
+            line: (range.start?.line ?? 0) + 1,
+            column: (range.start?.character ?? 0) + 1,
+          };
+        }
+      } catch (err) {
+        console.error('[lspManager] java/classFileContents error:', err);
+      }
+    }
+
+    return {
+      found: true,
+      filePath: uriToFilePath(targetUri),
+      line: (range.start?.line ?? 0) + 1,
+      column: (range.start?.character ?? 0) + 1,
+    };
+  } catch {
+    return notFound;
+  }
+}
+
+export async function lspSignature(
+  language: string,
+  filePath: string,
+  code: string,
+  line: number,
+  column: number,
+  workspacePath: string
+): Promise<LspSignatureResult> {
+  const notFound: LspSignatureResult = { found: false, signatures: [], activeSignature: 0, activeParameter: 0 };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 1500);
+    if (!state) return notFound;
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const lspLine = Math.max(0, line - 1);
+    const lspChar = Math.max(0, column - 1);
+
+    const result = await sendRequest(state, 'textDocument/signatureHelp', {
+      textDocument: { uri },
+      position: { line: lspLine, character: lspChar },
+    });
+
+    if (!result || !result.signatures || result.signatures.length === 0) return notFound;
+
+    const signatures = result.signatures.map((sig: any) => ({
+      label: sig.label ?? '',
+      documentation: typeof sig.documentation === 'string'
+        ? sig.documentation
+        : sig.documentation?.value,
+      parameters: (sig.parameters ?? []).map((p: any) => ({
+        label: typeof p.label === 'string'
+          ? p.label
+          : (Array.isArray(p.label)
+              ? (sig.label as string).slice(p.label[0] as number, p.label[1] as number)
+              : ''),
+        documentation: typeof p.documentation === 'string'
+          ? p.documentation
+          : p.documentation?.value,
+      })),
+    }));
+
+    return {
+      found: true,
+      signatures,
+      activeSignature: result.activeSignature ?? 0,
+      activeParameter: result.activeParameter ?? 0,
+    };
+  } catch {
+    return notFound;
+  }
+}
+
+/** Normalise a WorkspaceEdit (changes OR documentChanges) into { uri: TextEdit[] }. */
+function workspaceEditToChanges(edit: any): Record<string, any[]> | undefined {
+  if (!edit) return undefined;
+  const out: Record<string, any[]> = {};
+  if (edit.changes) {
+    for (const [uri, edits] of Object.entries(edit.changes)) (out[uri] ||= []).push(...(edits as any[]));
+  }
+  if (Array.isArray(edit.documentChanges)) {
+    for (const dc of edit.documentChanges) {
+      if (dc?.textDocument?.uri && Array.isArray(dc.edits)) {
+        (out[dc.textDocument.uri] ||= []).push(...dc.edits.map((e: any) => e.textEdit ?? e));
+      }
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Runs a server command and returns the edits it produced (via applyEdit or as its result). */
+async function runCommandForEdit(state: ServerState, cmd: any): Promise<Record<string, any[]> | undefined> {
+  if (!cmd?.command) return undefined;
+  const sink: Array<Record<string, any[]>> = [];
+  state.editSink = sink;
+  try {
+    const r = await sendRequest(state, 'workspace/executeCommand', { command: cmd.command, arguments: cmd.arguments ?? [] }, 15000);
+    const direct = r && (r.changes || r.documentChanges) ? workspaceEditToChanges(r) : undefined;
+    if (direct) sink.push(direct);
+  } finally { state.editSink = undefined; }
+  if (!sink.length) return undefined;
+  const merged: Record<string, any[]> = {};
+  for (const c of sink) for (const [u, e] of Object.entries(c)) (merged[u] ||= []).push(...e);
+  return merged;
+}
+
+export async function lspCodeAction(
+  language: string,
+  filePath: string,
+  code: string,
+  range: { startLine: number; startCol: number; endLine: number; endCol: number },
+  workspacePath: string,
+  only?: string[]
+): Promise<LspCodeActionResult> {
+  const empty: LspCodeActionResult = { success: false, actions: [] };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, only ? 8000 : 1500);
+    const eager = !!only?.length && only.every((k) => k.startsWith('source'));       // organize imports & co: resolve + run now
+    const wantsDiag = !only?.length || only.some((k) => k.startsWith('quickfix'));   // refactor requests carry no diagnostics
+    if (!state) return empty;
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const lspRange = {
+      start: { line: Math.max(0, range.startLine - 1), character: Math.max(0, range.startCol - 1) },
+      end: { line: Math.max(0, range.endLine - 1), character: Math.max(0, range.endCol - 1) },
+    };
+
+    // Lightbulb menus are interactive (3s cap); an explicit source action (organize imports) may take longer.
+    const result = await sendRequest(state, 'textDocument/codeAction', {
+      textDocument: { uri },
+      range: lspRange,
+      context: {
+        diagnostics: !wantsDiag
+          ? []
+          : (fileDiagnostics.get(fsKey(filePath)) || []).filter(
+              (d) => d.range.start.line <= lspRange.end.line && d.range.end.line >= lspRange.start.line
+            ),
+        ...(only ? { only } : {}),
+      },
+    }, only ? 15000 : 3000);
+
+    if (!result || !Array.isArray(result)) return empty;
+
+    const editOf = (act: any) =>
+      act.edit ??
+      (/apply\.workspaceEdit$/.test(act.command?.command || '') ? act.command.arguments?.[0] : undefined);
+
+    const actions = await Promise.all(result.map(async (act: any) => {
+      let full = act;
+      let edit = editOf(full);
+      let deferred: any;
+      if (!edit && act.data !== undefined) {
+        if (eager) {                                         // explicit source action (organize imports): resolve now
+          const r = await sendRequest(state, 'codeAction/resolve', act, 5000);
+          if (r) { full = r; edit = editOf(r); }
+        } else deferred = act;                               // lightbulb menu: resolve only when the user picks it
+      }
+      let changes = edit ? workspaceEditToChanges(edit) : undefined;
+      const cmd = typeof full.command === 'string' ? { command: full.command, arguments: full.arguments } : full.command;
+      if (!changes && cmd?.command) {
+        if (eager) changes = await runCommandForEdit(state, cmd);   // explicit source action (organize imports): run now
+        else deferred = deferred ?? full;                          // lightbulb menu: run only when the user picks it
+      }
+      return {
+        title: full.title ?? '',
+        kind: full.kind,
+        isPreferred: full.isPreferred,
