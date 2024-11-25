@@ -2398,3 +2398,403 @@ export async function lspCodeAction(
         title: full.title ?? '',
         kind: full.kind,
         isPreferred: full.isPreferred,
+        edit: changes ? { changes } : undefined,
+        raw: deferred,
+      };
+    }));
+    return { success: true, actions: actions.filter((a) => a.title && (a.edit || a.raw)) };   // no more silent no-op entries
+  } catch {
+    return empty;
+  }
+}
+
+export async function lspCodeActionResolve(
+  language: string, filePath: string, workspacePath: string, raw: any
+): Promise<{ success: boolean; changes?: Record<string, any[]> }> {
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 3000);
+    if (!state || !raw) return { success: false };
+    const r = raw.data !== undefined && !raw.edit ? await sendRequest(state, 'codeAction/resolve', raw, 8000) : raw;
+    const full = r || raw;
+    const edit = full.edit ?? (/apply\.workspaceEdit$/.test(full.command?.command || '') ? full.command.arguments?.[0] : undefined);
+    let changes = workspaceEditToChanges(edit);
+    if (!changes) {
+      const cmd = typeof full.command === 'string' ? { command: full.command, arguments: full.arguments } : full.command;
+      changes = await runCommandForEdit(state, cmd);
+    }
+    return { success: !!changes, changes };
+  } catch { return { success: false }; }
+}
+
+export async function lspFormat(
+  language: string,
+  filePath: string,
+  code: string,
+  workspacePath: string,
+  options: { tabSize?: number; insertSpaces?: boolean } = {},
+  range?: { startLine: number; startCol: number; endLine: number; endCol: number }
+): Promise<LspFormatResult> {
+  const empty: LspFormatResult = { success: false, edits: [] };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 8000);
+    if (!state) return empty;
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const fmtOptions = { tabSize: options.tabSize ?? 2, insertSpaces: options.insertSpaces ?? true };
+    const result = range
+      ? await sendRequest(state, 'textDocument/rangeFormatting', {
+          textDocument: { uri },
+          range: {
+            start: { line: Math.max(0, range.startLine - 1), character: Math.max(0, range.startCol - 1) },
+            end: { line: Math.max(0, range.endLine - 1), character: Math.max(0, range.endCol - 1) },
+          },
+          options: fmtOptions,
+        })
+      : await sendRequest(state, 'textDocument/formatting', { textDocument: { uri }, options: fmtOptions });
+
+    if (!result || !Array.isArray(result)) return empty;
+
+    const edits = result.map((e: any) => ({
+      range: {
+        start: { line: (e.range?.start?.line ?? 0) + 1, character: (e.range?.start?.character ?? 0) + 1 },
+        end: { line: (e.range?.end?.line ?? 0) + 1, character: (e.range?.end?.character ?? 0) + 1 },
+      },
+      newText: e.newText ?? '',
+    }));
+
+    return { success: true, edits };
+  } catch {
+    return empty;
+  }
+}
+
+export async function lspRename(
+  language: string,
+  filePath: string,
+  code: string,
+  line: number,
+  column: number,
+  newName: string,
+  workspacePath: string
+): Promise<{ success: boolean; changes?: Record<string, any[]> }> {
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 15000);
+    if (!state) return { success: false };
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const result = await sendRequest(state, 'textDocument/rename', {
+      textDocument: { uri },
+      position: { line: Math.max(0, line - 1), character: Math.max(0, column - 1) },
+      newName,
+    });
+
+    if (!result) return { success: false };
+    const changes = workspaceEditToChanges(result);
+    return { success: !!changes, changes };
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function lspReferences(
+  language: string,
+  filePath: string,
+  code: string,
+  line: number,
+  column: number,
+  workspacePath: string
+): Promise<{ success: boolean; references: Array<{ filePath: string; line: number; column: number }> }> {
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 10000);
+    if (!state) return { success: false, references: [] };
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const result = await sendRequest(state, 'textDocument/references', {
+      textDocument: { uri },
+      position: { line: Math.max(0, line - 1), character: Math.max(0, column - 1) },
+      context: { includeDeclaration: true },
+    });
+
+    if (!result || !Array.isArray(result)) return { success: false, references: [] };
+
+    const references = result.map((loc: any) => ({
+      filePath: uriToFilePath(loc.uri),
+      line: (loc.range?.start?.line ?? 0) + 1,
+      column: (loc.range?.start?.character ?? 0) + 1,
+    }));
+
+    return { success: true, references };
+  } catch {
+    return { success: false, references: [] };
+  }
+}
+
+const pendingBuffers = new Map<string, string>();      // latest editor text per file while its server is still booting
+
+/** Returns true only when the server really holds this text. */
+export async function syncDocument(
+  language: string,
+  filePath: string,
+  code: string,
+  workspacePath: string
+): Promise<boolean> {
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const uri = filePathToUri(filePath);
+    const existing = serverMap.get(getServerKey(language, root));
+    if (existing?.initialized) {
+      pendingBuffers.delete(uri);
+      syncFile(existing, uri, languageIdForLang(language, filePath), code);
+      return true;
+    }
+    pendingBuffers.set(uri, code);
+    if (pendingBuffers.size > 200) pendingBuffers.delete(pendingBuffers.keys().next().value as string);
+    void getOrSpawnServer(language, root).then((s) => {
+      const latest = pendingBuffers.get(uri);
+      if (!s?.initialized || latest === undefined) return;
+      pendingBuffers.delete(uri);
+      const d = s.docs.get(uri);
+      if (!d || d.fromDisk) syncFile(s, uri, languageIdForLang(language, filePath), latest);   // disk copy from warm-up must not win over the editor
+    }).catch(() => {});
+    return false;
+  } catch { return false; }
+}
+
+/**
+ * Dynamic Tailwind CSS class completions powered by the REAL
+ * tailwindcss-language-server. The server discovers the project's
+ * tailwind.config.js, plugins, custom theme extensions, variants and content
+ * globs by itself — nothing is hardcoded here. Falls back gracefully (empty)
+ * when the server isn't available so the caller can use a static fallback.
+ */
+export async function lspTailwindCompletions(
+  filePath: string,
+  code: string,
+  line: number,
+  column: number,
+  workspacePath: string,
+  languageId: string
+): Promise<LspCompletionResult> {
+  const empty: LspCompletionResult = { success: false, completions: [] };
+  try {
+    const root = findTailwindRoot(filePath, workspacePath);
+    const state = await getServerWithin('tailwindcss', root, 1500);
+    if (!state || !state.initialized) return empty;
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageId || 'html', code);
+
+    const result = await sendRequest(state, 'textDocument/completion', {
+      textDocument: { uri },
+      position: { line: Math.max(0, line - 1), character: Math.max(0, column - 1) },
+    }, 3000);
+
+    const items: any[] = Array.isArray(result) ? result : (result?.items ?? []);
+    if (!items.length) return empty;
+
+    const completions = items
+      .filter((item) => typeof item.label === 'string')
+      .map((item: any) => {
+        const doc = typeof item.documentation === 'string'
+          ? item.documentation
+          : item.documentation?.value;
+        return {
+          label: item.label,
+          kind: 19, // Monaco Color
+          detail: item.detail || 'tailwindcss',
+          documentation: doc,
+          insertText: item.insertText || item.label,
+          sortText: item.sortText,
+          rawItem: item,
+        } as LspCompletionItem;
+      });
+    return { success: true, completions };
+  } catch (e) {
+    console.error('[lspTailwindCompletions] Error:', e);
+    return empty;
+  }
+}
+
+/** Tailwind colour swatches from the real tailwindcss-language-server (reads the project's own config/theme). */
+export async function lspTailwindColors(
+  filePath: string, code: string, workspacePath: string, languageId: string
+): Promise<any[]> {
+  try {
+    const root = findTailwindRoot(filePath, workspacePath);
+    const state = await getServerWithin('tailwindcss', root, 2500);
+    if (!state?.initialized) return [];
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageId || 'html', code);
+    const r = await sendRequest(state, 'textDocument/documentColor', { textDocument: { uri } }, 4000);
+    return Array.isArray(r) ? r.filter((c: any) => c?.range && c?.color) : [];
+  } catch { return []; }
+}
+
+/** completionProvider.triggerCharacters as advertised by every running server, keyed by canonical language. */
+export function lspTriggerCharacters(): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const s of serverMap.values()) {
+    if (!s.initialized) continue;
+    const t = s.capabilities?.completionProvider?.triggerCharacters;
+    if (!Array.isArray(t)) continue;
+    const k = langKeyOf(s.language);
+    out[k] = [...new Set([...(out[k] ?? []), ...t.filter((c: unknown): c is string => typeof c === 'string' && c.length === 1)])];
+  }
+  return out;
+}
+
+export function getFileDiagnostics(filePath: string): LspDiagnostic[] {
+  return fileDiagnostics.get(fsKey(filePath)) || [];
+}
+
+/** Snapshot of every cached diagnostics set, so a newly-connected client can replay them. */
+export function getCachedDiagnosticsSnapshot(): Array<{ uri: string; filePath: string; diagnostics: LspDiagnostic[] }> {
+  const out: Array<{ uri: string; filePath: string; diagnostics: LspDiagnostic[] }> = [];
+  for (const [key, diagnostics] of fileDiagnostics) {
+    const real = diagnosticPaths.get(key) ?? key;
+    out.push({ uri: filePathToUri(real), filePath: real, diagnostics });
+  }
+  return out;
+}
+
+export function onDiagnosticsChange(
+  listener: (uri: string, filePath: string, diagnostics: LspDiagnostic[]) => void
+): () => void {
+  diagnosticsListeners.push(listener);
+  return () => {
+    const idx = diagnosticsListeners.indexOf(listener);
+    if (idx !== -1) diagnosticsListeners.splice(idx, 1);
+  };
+}
+
+export function getLspServersStatus(workspacePath: string): LspServerStatus[] {
+  const languages = LSP_LANGUAGES;
+
+  return languages.map(({ lang, name }) => {
+    const active = Array.from(serverMap.values()).find((s) => langKeyOf(s.language) === lang);
+    if (active) {
+      if (!active.initialized) {
+        return { language: lang, serverName: name, status: 'starting', details: active.progress || 'Starting\u2026' };
+      }
+      if (!active.ready) {
+        return { language: lang, serverName: name, status: 'indexing', details: active.progress || 'Importing project\u2026' };
+      }
+      return { language: lang, serverName: name, status: 'running', details: `PID ${active.proc.pid} \u00b7 ${path.basename(active.workspacePath)}` };
+    }
+    if ([...spawningServers.keys()].some((k) => k.startsWith(lang + ':'))) {
+      return { language: lang, serverName: name, status: 'starting', details: 'Launching\u2026' };
+    }
+    if (getBootstrapStatus(lang === 'typescript' ? 'ts' : lang) === 'installing') {
+      return { language: lang, serverName: name, status: 'installing', details: 'Downloading (first run)\u2026' };
+    }
+    if (retrying.has(lang)) return { language: lang, serverName: name, status: 'starting', details: 'Recovering from a failed start\u2026' };
+    if (hibernated.has(lang)) return { language: lang, serverName: name, status: 'available', details: 'Sleeping (idle) – wakes on the next edit' };
+    const err = lastErrors.get(lang);
+    if (err) return { language: lang, serverName: name, status: 'failed', details: err };
+    const resolved = resolveServerCommandQuick(lang, workspacePath);
+    if (resolved) return { language: lang, serverName: name, status: 'available', path: resolved.binary, details: 'Starts on first use' };
+    if (EXTRA_BY_LANG.has(lang) && EXTRA_BY_LANG.get(lang)!.command) {
+      return { language: lang, serverName: name, status: 'not_installed', details: `'${EXTRA_BY_LANG.get(lang)!.command}' not found on PATH` };
+    }
+    if (EXTRA_BY_LANG.has(lang)) {
+      return resolveOnPathSyncSafe('npm')
+        ? { language: lang, serverName: name, status: 'available', details: 'Installs on first use (npm)' }
+        : { language: lang, serverName: name, status: 'not_installed', details: 'Install Node.js (npm) to enable this server' };
+    }
+    if (lang === 'csharp') {
+      return resolveOnPathSyncSafe('dotnet')
+        ? { language: lang, serverName: name, status: 'available', details: 'csharp-ls installs on first use' }
+        : { language: lang, serverName: name, status: 'not_installed', details: 'Install the .NET SDK to enable csharp-ls (fallback engine active)' };
+    }
+    if (lang === 'go' && resolveOnPathSyncSafe('go')) {
+      return { language: lang, serverName: name, status: 'available', details: 'gopls installs on first use' };
+    }
+    if (lang === 'go') {
+      return { language: lang, serverName: name, status: 'not_installed', details: 'Install the Go toolchain to enable gopls (fallback engine active)' };
+    }
+    if (lang === 'cpp') {
+      return { language: lang, serverName: name, status: 'available', details: 'clangd downloads on first use' };
+    }
+    if (lang === 'kotlin' || lang === 'lua') return { language: lang, serverName: name, status: 'available', details: 'Downloads on first use' };
+    if (lang === 'ruby') {
+      return resolveOnPathSyncSafe('gem')
+        ? { language: lang, serverName: name, status: 'available', details: 'solargraph installs on first use' }
+        : { language: lang, serverName: name, status: 'not_installed', details: 'Install Ruby to enable Solargraph' };
+    }
+    if (lang === 'swift' || lang === 'dart') {
+      return { language: lang, serverName: name, status: 'not_installed', details: `Install the ${lang === 'swift' ? 'Swift toolchain' : 'Dart SDK'} to enable this server` };
+    }
+    return { language: lang, serverName: name, status: 'not_installed' };
+  });
+}
+
+export async function warmupLspServer(
+  language: string,
+  workspacePath: string,
+  filePath?: string
+): Promise<boolean> {
+  try {
+    const root = findProjectRoot(filePath || '', workspacePath, language);
+    const state = await getOrSpawnServer(language, root);
+    if (state) state.lastUsed = Date.now();      // a warm-up / focus ping counts as activity (otherwise the idle timer kills a server you are looking at)
+    if (state && state.initialized && filePath && fs.existsSync(filePath)) {
+      try {
+        const uri = filePathToUri(filePath);
+        if (!state.docs.has(uri) && fs.statSync(filePath).size <= 512 * 1024) {   // never overwrite an editor-owned buffer, never feed a server a 5MB lockfile
+          const code = fs.readFileSync(filePath, 'utf-8');
+          syncFile(state, uri, languageIdForLang(language, filePath), code, true);
+          if (state.ready) primeServer(state);        // JDT.LS pays for its type index now, not on the first keystroke
+        }
+      } catch {}
+    }
+    return !!(state && state.initialized);
+  } catch (e) {
+    return false;
+  }
+}
+
+function hasTailwindDep(dir: string): boolean {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return !!({ ...pkg.dependencies, ...pkg.devDependencies } as Record<string, string>)['tailwindcss'];
+  } catch { return false; }
+}
+
+export function findTailwindRoot(filePath: string, workspacePath?: string): string {
+  const limit = workspacePath ? path.resolve(workspacePath) : '';
+  let cur = filePath ? path.dirname(path.resolve(filePath)) : (limit || process.cwd());
+  while (true) {
+    try {
+      if (fs.readdirSync(cur).some((n) => /^tailwind\.config\.(?:c|m)?[jt]s$/.test(n)) || hasTailwindDep(cur)) return cur;
+    } catch {}
+    if (limit && cur.toLowerCase() === limit.toLowerCase()) break;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return limit || (filePath ? path.dirname(filePath) : process.cwd());
+}
+
+const twProbe = new BoundedMap<string, { v: boolean; t: number }>(500);
+export function projectUsesTailwind(filePath: string, workspacePath?: string): boolean {
+  const key = `${path.dirname(filePath || '')}|${workspacePath || ''}`;
+  const hit = twProbe.get(key);
+  if (hit && Date.now() - hit.t < 10_000) return hit.v;
+  const v = projectUsesTailwindUncached(filePath, workspacePath);
+  twProbe.set(key, { v, t: Date.now() });
+  return v;
+}
+
+function projectUsesTailwindUncached(filePath: string, workspacePath?: string): boolean {
+  const limit = workspacePath ? path.resolve(workspacePath) : '';
+  let cur = filePath ? path.dirname(path.resolve(filePath)) : (limit || process.cwd());
