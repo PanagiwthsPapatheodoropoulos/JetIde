@@ -2798,3 +2798,403 @@ export function projectUsesTailwind(filePath: string, workspacePath?: string): b
 function projectUsesTailwindUncached(filePath: string, workspacePath?: string): boolean {
   const limit = workspacePath ? path.resolve(workspacePath) : '';
   let cur = filePath ? path.dirname(path.resolve(filePath)) : (limit || process.cwd());
+  while (true) {
+    try {
+      if (fs.readdirSync(cur).some((n) => /^tailwind\.config\.(?:c|m)?[jt]s$/.test(n)) || hasTailwindDep(cur)) return true;
+    } catch {}
+    if (limit && cur.toLowerCase() === limit.toLowerCase()) return false;
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+/** First "entry-like" source file so the server loads the project immediately (tsserver/pyright/rust-analyzer load on first didOpen). */function findEntryFile(root: string, exts: string[]): string | undefined {
+  const preferred = ['index', 'main', 'app', 'App', 'lib', 'mod'];
+  for (const dir of [path.join(root, 'src'), root]) {
+    let names: string[];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    const matching = names.filter((n) => exts.includes(path.extname(n).toLowerCase()) && !/\.d\.ts$/.test(n));
+    if (!matching.length) continue;
+    const pick = matching.find((n) => preferred.includes(path.basename(n, path.extname(n)))) || matching[0];
+    const full = path.join(dir, pick);
+    try { if (fs.statSync(full).isFile()) return full; } catch {}
+  }
+  return undefined;
+}
+
+/** Any source file of the given extensions (BFS, bounded): enough to make a server load the project. */
+function findAnyFile(root: string, exts: string[]): string | undefined {
+  const queue: Array<[string, number]> = [[root, 0]];
+  let budget = 400;
+  while (queue.length && budget > 0) {
+    const [dir, depth] = queue.shift()!;
+    let ents: fs.Dirent[] = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      if (--budget <= 0) break;
+      if (e.isFile() && exts.includes(path.extname(e.name).toLowerCase()) && !/\.d\.ts$/.test(e.name)) return path.join(dir, e.name);
+      if (e.isDirectory() && depth < 8 && !e.name.startsWith('.') && !isExcludedDir(e.name)) queue.push([path.join(dir, e.name), depth + 1]);
+    }
+  }
+  return undefined;
+}
+
+export function detectWorkspaceLanguages(workspacePath: string): Array<{ language: string; root: string; entry?: string }> {
+  const out: Array<{ language: string; root: string; entry?: string }> = [];
+  if (!workspacePath || !fs.existsSync(workspacePath)) return out;
+  const normWs = path.resolve(workspacePath).toLowerCase();
+  if (normWs === os.homedir().toLowerCase() || normWs === resolveDesktopDir().toLowerCase() || normWs === path.parse(normWs).root.toLowerCase()) return out;
+
+  // project roots up to 3 levels deep (monorepos: services/api/pyproject.toml must not start cold)
+  const dirs = [path.resolve(workspacePath)];
+  {
+    const queue: Array<[string, number]> = [[dirs[0], 0]];
+    while (queue.length && dirs.length < 200) {
+      const [d, depth] = queue.shift()!;
+      if (depth >= 3) continue;
+      let ents: fs.Dirent[] = [];
+      try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
+      for (const e of ents) {
+        if (!e.isDirectory() || e.name.startsWith('.') || isExcludedDir(e.name)) continue;
+        const full = path.join(d, e.name);
+        dirs.push(full);
+        queue.push([full, depth + 1]);
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const add = (language: string, root: string, exts?: string[]) => {
+    const k = `${language}:${root.toLowerCase()}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ language, root, entry: exts ? (findEntryFile(root, exts) ?? findAnyFile(root, exts)) : undefined });
+  };
+
+  for (const dir of dirs) {
+    let names: string[];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    const has = (...f: string[]) => f.some((x) => names.includes(x));
+    const some = (re: RegExp) => names.some((n) => re.test(n));
+    if (has('pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', '.project')) add('java', path.resolve(workspacePath), ['.java']); // one JDT.LS per workspace
+    if (has('tsconfig.json', 'jsconfig.json', 'package.json')) add('typescript', dir, ['.tsx', '.ts', '.jsx', '.js']);
+    if (has('pyproject.toml', 'requirements.txt', 'Pipfile', 'setup.py')) add('python', dir, ['.py']);
+    if (has('Cargo.toml')) add('rust', dir, ['.rs']);
+    if (has('Gemfile')) add('ruby', dir, ['.rb']);
+    if (has('composer.json')) add('php', dir, ['.php']);
+    if (has('Package.swift')) add('swift', dir, ['.swift']);
+    if (has('pubspec.yaml')) add('dart', dir, ['.dart']);
+    if (has('go.mod')) add('go', dir, ['.go']);
+    if (some(/\.(sln|csproj)$/i)) add('csharp', dir, ['.cs']);
+    if (has('CMakeLists.txt', 'compile_commands.json')) add('cpp', dir, ['.cpp', '.cc', '.c', '.h']);
+    if (some(/^tailwind\.config\.(?:c|m)?[jt]s$/)) add('tailwindcss', dir);
+    for (const s of EXTRA_SERVERS) {
+      try { if (s.detect(dir, names)) add(s.lang, s.workspaceWide ? path.resolve(workspacePath) : dir, s.exts.length ? s.exts : undefined); } catch {}
+    }
+    if (hasTailwindDep(dir)) add('tailwindcss', dir);          // Tailwind v4 has no config file
+  }
+
+  // Manifest-less projects: detect by what is actually on disk (shallow, bounded scan).
+  const extLang: Record<string, string> = {
+    '.java': 'java', '.py': 'python', '.ts': 'typescript', '.tsx': 'typescript', '.js': 'typescript', '.jsx': 'typescript',
+    '.rs': 'rust', '.go': 'go', '.cs': 'csharp', '.c': 'cpp', '.cpp': 'cpp', '.h': 'cpp',
+    '.html': 'html', '.css': 'css', '.scss': 'css', '.less': 'css', '.json': 'json',
+    '.yaml': 'yaml', '.yml': 'yaml', '.sh': 'shell',
+    '.kt': 'kotlin', '.kts': 'kotlin', '.lua': 'lua', '.rb': 'ruby', '.php': 'php', '.swift': 'swift', '.dart': 'dart',
+  };
+  for (const s of EXTRA_SERVERS) for (const e of s.exts) extLang[e] ??= s.lang;     // manifest-less projects (.vue, .svelte, .prisma, .sql)
+  const firstByLang = new Map<string, string>();
+  const queue: Array<[string, number]> = [[path.resolve(workspacePath), 0]];
+  let budget = 600;
+  while (queue.length && budget > 0) {
+    const [dir, depth] = queue.shift()!;
+    let ents: fs.Dirent[] = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      if (--budget <= 0) break;
+      if (e.isDirectory()) {
+        if (depth < 3 && !e.name.startsWith('.') && !isExcludedDir(e.name)) queue.push([path.join(dir, e.name), depth + 1]);
+      } else {
+        const l = extLang[path.extname(e.name).toLowerCase()];
+        if (l && !firstByLang.has(l)) firstByLang.set(l, path.join(dir, e.name));
+      }
+    }
+  }
+  for (const [lang, entry] of firstByLang) {
+    const r = lang === 'java' ? path.resolve(workspacePath) : findProjectRoot(entry, workspacePath, lang);
+    add(lang, r);
+    const item = out.find((o) => o.language === lang && o.root === r);
+    if (item && !item.entry) item.entry = entry;
+  }
+  // requests are routed to the outermost TS root (findProjectRoot), so nested roots would just idle in memory
+  const depthOf = (p: string) => p.split(/[\\/]/).length;
+  const perLang = new Map<string, number>();
+  return out
+    .filter((o) => o.language !== 'typescript' ||
+      !out.some((p) => p !== o && p.language === 'typescript' && p.root !== o.root && isInside(p.root, o.root)))
+    .sort((a, b) => depthOf(a.root) - depthOf(b.root))
+    .filter((o) => {                       // shallowest roots first, max 4 servers per language (each one costs RAM)
+      const n = (perLang.get(o.language) ?? 0) + 1;
+      perLang.set(o.language, n);
+      return n <= 4;
+    });
+}
+
+// ---- which servers deserve an automatic start? Only what the user really worked with, never "everything detected" ----
+const NEVER_EAGER = new Set(['html', 'css', 'scss', 'less', 'json', 'yaml', 'shell', 'bash', 'tailwindcss']);
+for (const s of EXTRA_SERVERS) if (s.lightweight) NEVER_EAGER.add(s.lang);
+const RECENT_LANG_FILE = path.join(os.homedir(), '.jetide', 'recent-languages.json');
+let recentLangCache: Record<string, string[]> | null = null;
+const readRecentLangs = (): Record<string, string[]> => {
+  if (recentLangCache) return recentLangCache;
+  try { const v = JSON.parse(fs.readFileSync(RECENT_LANG_FILE, 'utf8')); recentLangCache = v && typeof v === 'object' ? v : {}; } catch { recentLangCache = {}; }
+  return recentLangCache!;
+};
+export function recentLanguages(workspacePath: string): string[] {
+  const v = readRecentLangs()[fsKey(workspacePath)];
+  return Array.isArray(v) ? v.filter((l) => typeof l === 'string') : [];
+}
+/** The editor asked for a server of this language: the next start of this project boots exactly those (max 2, most recent first). */
+export function noteLanguage(workspacePath: string, language: string): void {
+  const lang = langKeyOf(language);
+  if (!workspacePath || !lang || NEVER_EAGER.has(lang)) return;
+  const all = readRecentLangs();
+  const k = fsKey(workspacePath);
+  const cur = all[k] ?? [];
+  if (cur[0] === lang) return;
+  all[k] = [lang, ...cur.filter((l) => l !== lang)].slice(0, 2);
+  const keys = Object.keys(all);
+  if (keys.length > 100) delete all[keys[0]];
+  try { fs.mkdirSync(path.dirname(RECENT_LANG_FILE), { recursive: true }); fs.writeFileSync(RECENT_LANG_FILE, JSON.stringify(all)); } catch {}
+}
+
+/** Detects languages + prunes servers of other projects. `eager` starts ONLY the recently used languages (or the single primary one on first open). */
+export function warmupWorkspace(workspacePath: string, eager = false): string[] {
+  pruneServersOutside(workspacePath);
+  const targets = detectWorkspaceLanguages(workspacePath);
+  collectManifestChanges([path.resolve(workspacePath), ...targets.map((t) => t.root)]);   // baseline for notifyWorkspaceChanged
+  if (eager) {
+    const seen = new Set<string>();
+    const candidates = targets.filter((t) => {            // one root per language: other roots start when a file there is opened
+      const k = langKeyOf(t.language);
+      if (NEVER_EAGER.has(k) || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    const recent = new Set(recentLanguages(workspacePath).map(langKeyOf));
+    const hit = candidates.filter((t) => recent.has(langKeyOf(t.language)));
+    for (const t of hit.length ? hit : candidates.slice(0, 1)) void warmupLspServer(t.language, t.root, t.entry).catch(() => {});
+  }
+  return [...new Set(targets.map((t) => t.language))];
+}
+
+export function shutdownAllServers(): void {
+  shuttingDown = true;
+  for (const [, state] of serverMap) {
+    try {
+      const id = state.msgId++;
+      state.proc.stdin?.write(encodeMessage({ jsonrpc: '2.0', id, method: 'shutdown', params: null }));
+      state.proc.stdin?.write(encodeMessage({ jsonrpc: '2.0', method: 'exit', params: null }));
+    } catch {}
+    // With shell:true on Windows, SIGTERM only kills the cmd.exe wrapper, leaking
+    // the JVM - so tear down the entire process tree instead.
+    killTree(state.proc);
+  }
+  serverMap.clear();
+  spawningServers.clear();
+}
+
+export function notifyWatchedFiles(changes: Array<{ path: string; type: 1 | 2 | 3 }>): void {
+  if (!changes.length) return;
+  for (const c of changes) (c.type === 2 ? bumpContent : bumpStructure)();
+  const payload = { changes: changes.map((c) => ({ uri: filePathToUri(c.path), type: c.type })) };
+  if (changes.some((c) => c.type !== 2)) rootCache.clear();           // a marker file may have appeared / vanished
+  const gone = changes.filter((c) => c.type === 3).map((c) => fsKey(c.path));
+  if (gone.length) {                                                  // once, not once per server
+    for (const k of [...fileDiagnostics.keys()]) {
+      if (!gone.some((g) => k === g || k.startsWith(g + path.sep))) continue;
+      fileDiagnostics.delete(k);
+      const real = diagnosticPaths.get(k) ?? k;
+      diagnosticsListeners.forEach((l) => { try { l(filePathToUri(real), real, []); } catch {} });
+    }
+  }
+  for (const state of serverMap.values()) {
+    if (!state.initialized) continue;
+    for (const c of changes) {
+      const uri = filePathToUri(c.path);
+      if (c.type === 3) {                                   // deleted / renamed-away: close the file and anything under it
+        const prefix = uri.endsWith('/') ? uri : `${uri}/`;
+        for (const u of [...state.docs.keys()]) {
+          if (u !== uri && !u.startsWith(prefix)) continue;
+          sendNotification(state, 'textDocument/didClose', { textDocument: { uri: u } });
+          state.docs.delete(u);
+          state.openedUris.delete(u);
+        }
+      } else {                                              // created OR changed on disk: refresh buffers the editor doesn't own
+        const doc = state.docs.get(uri);
+        if (!doc?.fromDisk) continue;
+        try {
+          const text = fs.readFileSync(c.path, 'utf8');
+          if (text !== doc.text) {
+            doc.version++;
+            doc.text = text;
+            sendNotification(state, 'textDocument/didChange', { textDocument: { uri, version: doc.version }, contentChanges: [{ text }] });
+          }
+        } catch {}
+      }
+    }
+    sendNotification(state, 'workspace/didChangeWatchedFiles', payload);
+  }
+}
+
+/** Edits (usually import path fixes) the language servers want applied before a file / folder is renamed. */
+export async function lspWillRenameFiles(oldPath: string, newPath: string): Promise<Record<string, any[]> | undefined> {
+  const files = [{ oldUri: filePathToUri(oldPath), newUri: filePathToUri(newPath) }];
+  const merged: Record<string, any[]> = {};
+  const targets = [...serverMap.values()].filter((s) =>
+    s.initialized && s.capabilities?.workspace?.fileOperations?.willRename && isInside(s.workspacePath, oldPath));
+  await Promise.all(targets.map(async (state) => {
+    const r = await sendRequest(state, 'workspace/willRenameFiles', { files }, 8000);
+    const ch = r ? workspaceEditToChanges(r) : undefined;
+    if (ch) for (const [u, e] of Object.entries(ch)) (merged[u] ||= []).push(...e);
+  }));
+  return Object.keys(merged).length ? merged : undefined;
+}
+
+/** Re-read every disk-owned buffer (after git pull/checkout/merge/...). */
+export function refreshDiskDocs(): void {
+  bumpStructure();                                  // git pull / checkout / window focus: anything may have changed
+  for (const state of serverMap.values()) {
+    if (!state.initialized) continue;
+    for (const [uri, doc] of state.docs) {
+      if (!doc.fromDisk) continue;
+      try {
+        const p = uriToFilePath(uri);
+        if (!fs.existsSync(p)) {
+          sendNotification(state, 'textDocument/didClose', { textDocument: { uri } });
+          state.docs.delete(uri);
+          state.openedUris.delete(uri);
+          continue;
+        }
+        const text = fs.readFileSync(p, 'utf8');
+        if (text !== doc.text) {
+          doc.version++;
+          doc.text = text;
+          sendNotification(state, 'textDocument/didChange', { textDocument: { uri, version: doc.version }, contentChanges: [{ text }] });
+        }
+      } catch {}
+    }
+  }
+}
+
+/** Tab closed: stop the server from trusting a stale in-memory copy. */
+export function closeDocument(filePath: string): void {
+  const uri = filePathToUri(filePath);
+  for (const state of serverMap.values()) {
+    if (!state.docs.has(uri)) continue;
+    sendNotification(state, 'textDocument/didClose', { textDocument: { uri } });
+    state.docs.delete(uri);
+    state.openedUris.delete(uri);
+  }
+}
+
+/** rust-analyzer / gopls / tsserver run their on-save checks only after textDocument/didSave. */
+export function notifyDocumentSaved(filePath: string, text: string): void {
+  bumpContent();
+  const uri = filePathToUri(filePath);
+  let open = false;
+  for (const state of serverMap.values()) {
+    if (!state.initialized) continue;
+    const doc = state.docs.get(uri);
+    if (!doc) continue;
+    open = true;
+    if (doc.text !== text) {
+      doc.version++;
+      doc.text = text;
+      sendNotification(state, 'textDocument/didChange', { textDocument: { uri, version: doc.version }, contentChanges: [{ text }] });
+    }
+    sendNotification(state, 'textDocument/didSave', { textDocument: { uri }, text });
+  }
+  if (!open) notifyWatchedFiles([{ path: filePath, type: 2 }]);   // closed file saved: servers read it from disk
+}
+
+export interface LspDocSymbol { name: string; kind: number; line: number; endLine: number; detail?: string; depth: number }
+
+export async function lspDocumentSymbols(
+  language: string, filePath: string, code: string, workspacePath: string
+): Promise<{ success: boolean; symbols: LspDocSymbol[] }> {
+  const empty = { success: false, symbols: [] as LspDocSymbol[] };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await Promise.race([
+      getOrSpawnServer(language, root),
+      new Promise<null>((r) => setTimeout(() => r(null), 1500)),
+    ]);
+    if (!state) return empty;
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+    const result = await sendRequest(state, 'textDocument/documentSymbol', { textDocument: { uri } }, 4000);
+    if (!Array.isArray(result)) return empty;
+    const out: LspDocSymbol[] = [];
+    const isMethodOrFunc = (kind: number) => kind === 6 || kind === 9 || kind === 12;
+    const isNoisySymbol = (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed || trimmed === '<unknown>' || trimmed === '<anonymous>' || trimmed === '<function>') return true;
+      if (trimmed.startsWith('"') || trimmed.startsWith("'")) return true;
+      if (/\b(?:callback|anonymous)\b/i.test(trimmed)) return true;
+      if (/\.(?:forEach|catch|then|map|filter|reduce|find|some|every)\b/i.test(trimmed)) return true;
+      return false;
+    };
+
+    const walk = (items: any[], depth: number, parentKind?: number) => {
+      const sorted = [...items].sort((a, b) => {
+        const lineA = a.selectionRange?.start.line ?? a.range?.start.line ?? a.location?.range?.start.line ?? 0;
+        const lineB = b.selectionRange?.start.line ?? b.range?.start.line ?? b.location?.range?.start.line ?? 0;
+        return lineA - lineB;
+      });
+
+      for (const s of sorted) {
+        if (!s || typeof s !== 'object') continue;
+        const name = (s.name || '').trim();
+        if (isNoisySymbol(name)) continue;
+
+        // In IDE structure outline: methods/functions do not expose internal local variables or callbacks
+        if (parentKind && isMethodOrFunc(parentKind) && s.kind !== 5 && s.kind !== 11 && s.kind !== 10) {
+          continue;
+        }
+
+        const range = s.range ?? s.location?.range;
+        const line = (s.selectionRange?.start.line ?? range?.start.line ?? 0) + 1;
+        const endLine = (range?.end.line ?? 0) + 1;
+        out.push({
+          name, kind: s.kind, detail: s.detail, depth,
+          line, endLine,
+        });
+
+        if (Array.isArray(s.children)) {
+          if (!isMethodOrFunc(s.kind)) {
+            walk(s.children, depth + 1, s.kind);
+          } else {
+            const innerTypes = s.children.filter((c: any) => c.kind === 5 || c.kind === 11 || c.kind === 10);
+            if (innerTypes.length > 0) walk(innerTypes, depth + 1, s.kind);
+          }
+        }
+      }
+    };
+    walk(result, 0);
+    out.sort((a, b) => a.line - b.line);
+    return { success: true, symbols: out };
+  } catch { return empty; }
+}
+
+
+// ---------------------------------------------------------------------------
+// Server lifecycle helpers: workspace switch, settings change, dependency changes
+// ---------------------------------------------------------------------------
+const stoppedOnPurpose = new WeakSet<ServerState>();
+
+function stopServer(key: string, state: ServerState): void {
+  stoppedOnPurpose.add(state);
+  try {
+    state.proc.stdin?.write(encodeMessage({ jsonrpc: '2.0', id: state.msgId++, method: 'shutdown', params: null }));
