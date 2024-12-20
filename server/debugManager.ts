@@ -398,3 +398,166 @@ function onReverse(s: Sess, rq: any) {
     void (async () => {
       try {
         const sock = await connectTcp(tcpPort, 20);
+        const child = newSession(new Dap(sock, sock));
+        sessions.push(child);
+        active = child;
+        const cfg = rq.arguments?.configuration || {};
+        await configure(child, cfg.type || 'pwa-node', rq.arguments?.request || 'launch', cfg);
+      } catch (e: any) { emit({ type: 'error', message: e.message }); }
+    })();
+  } else if (rq.command === 'runInTerminal') {
+    runDebuggee(s, rq);
+  } else s.dap.reply(rq, false, { message: 'unsupported' });
+}
+
+/** DAP runInTerminal: we start the program, so its stdin/stdout are wired to the Debug panel. */
+function runDebuggee(s: Sess, rq: any) {
+  const a = rq.arguments || {};
+  const argv: string[] = Array.isArray(a.args) ? a.args.map(String) : [];
+  if (!argv.length) { s.dap.reply(rq, false, { message: 'runInTerminal without a command' }); return; }
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of Object.entries(a.env || {})) { if (v === null) delete env[k]; else env[k] = String(v); }
+  try {
+    const p = spawn(argv[0], argv.slice(1), { cwd: a.cwd || process.cwd(), env, windowsHide: true, detached: !IS_WIN });
+    debuggee = p;
+    p.stdout?.setEncoding('utf8');
+    p.stderr?.setEncoding('utf8');
+    p.stdout?.on('data', (c) => emit({ type: 'output', category: 'stdout', text: String(c) }));
+    p.stderr?.on('data', (c) => emit({ type: 'output', category: 'stderr', text: String(c) }));
+    p.stdin?.on('error', () => {});
+    p.on('error', (e) => emit({ type: 'error', message: `Could not start the program: ${e.message}` }));
+    p.on('exit', () => { if (debuggee === p) debuggee = null; });
+    s.dap.reply(rq, true, { processId: p.pid, shellProcessId: p.pid });
+  } catch (e: any) { s.dap.reply(rq, false, { message: e.message }); }
+}
+
+async function finish() {
+  if (finishing) return;
+  finishing = true;
+  try {
+    for (const s of [...sessions]) {
+      await Promise.race([s.dap.req('disconnect', { terminateDebuggee: true }, 3000).catch(() => {}), delay(3000)]);
+      s.dap.close();
+    }
+    sessions = [];
+    active = null;
+    if (adapterProc?.pid) killProcessTree(adapterProc.pid);
+    adapterProc = null;
+    if (debuggee?.pid) killProcessTree(debuggee.pid);
+    debuggee = null;
+    tcpPort = 0;
+    setState('idle');
+    emit({ type: 'status', state: 'terminated' });
+  } finally { finishing = false; }
+}
+
+async function start(msg: any) {
+  if (sessions.length || launching) { emit({ type: 'error', message: 'A debug session is already running.' }); return; }
+  launching = true;
+  setState('starting');
+  emit({ type: 'status', state: 'starting' });
+  try {
+    breakpoints.clear();
+    bpMetas.clear();
+    for (const [p, lines] of Object.entries(msg.breakpoints || {})) breakpoints.set(p, lines as number[]);
+    for (const [p, meta] of Object.entries(msg.bpMeta || {})) bpMetas.set(p, meta as any);
+    const plan = await buildPlan(String(msg.filePath || ''), String(msg.workspacePath || ''));
+    if (plan.prelaunch) await plan.prelaunch();
+    const dap = await openTransport(plan);
+    const s = newSession(dap);
+    sessions.push(s);
+    active = s;
+    await configure(s, plan.adapterID, plan.request, plan.config);
+    if (state === 'starting') { setState('running'); emit({ type: 'status', state: 'running' }); }
+  } catch (e: any) {
+    emit({ type: 'error', message: e?.message || String(e) });
+    await finish();
+  } finally { launching = false; }
+}
+
+async function command(m: any) {
+  const s = active;
+  switch (m.cmd) {
+    case 'start': return start(m);
+    case 'stop': return finish();
+    case 'breakpoints':
+      breakpoints.set(String(m.path), Array.isArray(m.lines) ? m.lines : []);
+      if (m.meta) bpMetas.set(String(m.path), m.meta);
+      for (const x of sessions) await sendFileBreakpoints(x, String(m.path));
+      return;
+    case 'exceptionFilters':
+      exceptionFilters = Array.isArray(m.filters) ? m.filters : [];
+      for (const x of sessions) await applyExceptionFilters(x, exceptionFilters);
+      return;
+    case 'runToCursor': {
+      if (!s || s.threadId == null) return;
+      tempBp = { path: String(m.path), line: Number(m.line) };
+      for (const x of sessions) await sendFileBreakpoints(x, String(m.path));
+      setState('running'); emit({ type: 'status', state: 'running' });
+      await s.dap.req('continue', { threadId: s.threadId });
+      return;
+    }
+    case 'continue': case 'next': case 'stepIn': case 'stepOut': case 'pause': {
+      if (!s || (m.cmd !== 'pause' && s.threadId == null)) return;
+      if (m.cmd !== 'pause') { setState('running'); emit({ type: 'status', state: 'running' }); }
+      await s.dap.req(m.cmd, { threadId: s.threadId });
+      return;
+    }
+    case 'variables': {
+      if (!s) return;
+      const r = await s.dap.req('variables', { variablesReference: m.ref });
+      emit({ type: 'variables', ref: m.ref, vars: (r.variables || []).map((v: any) => ({ name: v.name, value: v.value, type: v.type, ref: v.variablesReference || 0 })) });
+      return;
+    }
+    case 'stdin':
+      if (debuggee?.stdin && typeof m.data === 'string') debuggee.stdin.write(m.data);
+      return;
+    case 'frame': {
+      if (!s) return;
+      emit({ type: 'scopes', frameId: m.frameId, scopes: await loadScopes(s, m.frameId) });
+      return;
+    }
+    case 'thread': {
+      if (!s) return;
+      try { await publishStop(s, Number(m.threadId)); } catch (e: any) { emit({ type: 'error', message: `Thread is running: ${e.message}` }); }
+      return;
+    }
+    case 'setVariable': {
+      if (!s) return;
+      try {
+        const r = await s.dap.req('setVariable', { variablesReference: m.ref, name: m.name, value: m.value });
+        emit({ type: 'variableSet', ref: m.ref, name: m.name, value: r.value, varRef: r.variablesReference || 0 });
+      } catch (e: any) { emit({ type: 'error', message: e.message }); }
+      return;
+    }
+    case 'redefine': {                 // Java hot code replace (java-debug's custom request); other adapters are skipped
+      for (const x of sessions) {
+        if (x.adapterID !== 'java') continue;
+        try {
+          await x.dap.req('redefineClasses', {}, 30000);
+          emit({ type: 'output', category: 'console', text: 'Hot code replace: changed classes reloaded\n' });
+        } catch (e: any) { emit({ type: 'output', category: 'console', text: `Hot code replace skipped: ${e.message}\n` }); }
+      }
+      return;
+    }
+    case 'evaluate': {
+      if (!s) return;
+      try {
+        const r = await s.dap.req('evaluate', { expression: m.expr, frameId: m.frameId, context: m.context === 'hover' || m.context === 'watch' ? m.context : 'repl' });
+        emit({ type: 'evaluate', reqId: m.reqId, result: r.result, ref: r.variablesReference || 0 });
+      } catch (e: any) { emit({ type: 'evaluate', reqId: m.reqId, error: e.message }); }
+    }
+  }
+}
+
+export function attachDebugClient(ws: WebSocket) {
+  clients.add(ws);
+  ws.on('error', () => {});
+  ws.on('close', () => clients.delete(ws));
+  ws.send(JSON.stringify({ type: 'status', state: state === 'idle' ? 'terminated' : state }));
+  ws.on('message', (raw) => {
+    let m: any;
+    try { m = JSON.parse(raw.toString()); } catch { return; }
+    void command(m).catch((e) => emit({ type: 'error', message: e?.message || String(e) }));
+  });
+}
