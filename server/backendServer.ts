@@ -798,3 +798,403 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
         probe('git', 'Git', 'git', ['--version'], 'required'),
         probe('node', 'Node.js', 'node', ['--version'], 'JavaScript / TypeScript projects'),
         probe('java', 'JDK', 'java', ['-version'], 'Java projects (JetIDE downloads a JDK for its own language server)'),
+        probe('python', 'Python', process.platform === 'win32' ? 'python' : 'python3', ['--version'], 'Python projects'),
+        probe('cargo', 'Rust (cargo)', 'cargo', ['--version'], 'Rust projects'),
+        probe('go', 'Go', 'go', ['version'], 'Go projects'),
+        probe('dotnet', '.NET SDK', 'dotnet', ['--version'], 'C# projects'),
+      ]);
+      res.writeHead(200); res.end(JSON.stringify({ success: true, tools }));
+      return true;
+    }
+
+    // every git endpoint operates on a folder the user opened (clone creates its own target)
+    if (pathname.startsWith('/api/git/') && !GIT_NO_REPO.has(pathname)) {
+      const gitTarget = req.method === 'POST' ? (await getBody())?.repoPath : url.searchParams.get('path');
+      if (typeof gitTarget !== 'string' || !gitTarget) {      // no path used to mean "skip the check, run on the Desktop"
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, output: 'repoPath is required', error: 'repoPath is required' }));
+        return true;
+      }
+      assertTrustedRepo(gitTarget, 'run git commands in');
+    }
+
+    if (pathname.startsWith('/api/dev/')) {
+      return await handleDevRequest(pathname, url, getBody, res, {
+        trust: assertTrusted,
+        userPython: () => userSettings.pythonPath,
+      });
+    }
+
+    if (pathname.startsWith('/api/ext/')) {
+      return await handleExtRequest(pathname, url, getBody, res, req);
+    }
+
+    // Filesystem Endpoints
+    if (pathname === '/api/fs/tree') {
+      const rootPath = url.searchParams.get('path') || '';
+      assertTrusted(rootPath, 'list');         // the client calls /api/fs/grant first; the tree can no longer whitelist any path itself
+      if (fs.existsSync(rootPath) && !isBroadRoot(rootPath)) {
+        pushRecent(rootPath);
+        watchRoot(rootPath);
+      }
+      if (rootPath && rootPath !== activeWorkspace && !isBroadRoot(rootPath) && fs.existsSync(rootPath)) {
+        activeWorkspace = rootPath;
+        rememberWorkspace(rootPath);
+        warmupWorkspace(rootPath, true);        // boot the servers now, before the first keystroke (spawns are de-duplicated)
+      }
+      const maxDepth = Math.min(3, Math.max(0, parseInt(url.searchParams.get('depth') || '1', 10) || 1));   // deeper levels are fetched lazily via /api/fs/children
+      const expand = new Set(url.searchParams.getAll('expand').slice(0, 60).filter((p) => insidePath(rootPath, p)));
+      const tree = await readDirectoryTree(rootPath, maxDepth, 0, expand);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, tree }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/children') {
+      const folderPath = url.searchParams.get('path') || '';
+      if (!folderPath || !fs.existsSync(folderPath)) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, children: [] }));
+        return true;
+      }
+      assertTrusted(folderPath, 'list');
+      watchDirectory(folderPath);
+      const children = await readDirectoryTree(folderPath, 0, 0);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, children }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/read') {
+      const filePath = url.searchParams.get('path');
+      if (!filePath || !(await exists(filePath))) {
+        res.writeHead(404);
+        res.end(JSON.stringify({ success: false, error: 'File not found' }));
+        return true;
+      }
+      assertReadable(filePath);
+      const stat = await fs.promises.stat(filePath);
+      const maxBytes = (Number(process.env.JETIDE_MAX_FILE_MB) || 5) * 1024 * 1024;
+      if (stat.isDirectory() || stat.size > maxBytes) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, tooLarge: true, error: `File is too large to edit (${(stat.size / 1048576).toFixed(1)} MB)` }));
+        return true;
+      }
+      const buf = await fs.promises.readFile(filePath);
+      const dec = decodeBuffer(buf, url.searchParams.get('encoding') || undefined);
+      if ('binary' in dec) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, binary: true, error: 'Binary file - not shown in the editor' }));
+        return true;
+      }
+      if ('error' in dec) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, error: dec.error }));
+        return true;
+      }
+      openedFiles.add(normPathKey(filePath));
+      void ensureBaseline(filePath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, content: dec.text, mtimeMs: stat.mtimeMs, encoding: dec.encoding, bom: dec.bom }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/raw') {
+      const filePath = url.searchParams.get('path');
+      if (!filePath || !(await exists(filePath))) {
+        res.writeHead(404);
+        res.end('File not found');
+        return true;
+      }
+      assertReadable(filePath);
+      const stat = await fs.promises.stat(filePath);
+      if (stat.isDirectory()) {
+        res.writeHead(400);
+        res.end('Path is a directory');
+        return true;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      const mimeTypes: Record<string, string> = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.gif': 'image/gif',
+        '.webp': 'image/webp',
+        '.svg': 'image/svg+xml',
+        '.ico': 'image/x-icon',
+        '.bmp': 'image/bmp',
+        '.avif': 'image/avif',
+      };
+      const contentType = mimeTypes[ext];
+      if (!contentType) {
+        res.writeHead(403);
+        res.end('Only image preview is supported on raw endpoint');
+        return true;
+      }
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': stat.size,
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+      });
+      const stream = fs.createReadStream(filePath);
+      stream.pipe(res);
+      return true;
+    }
+
+    if (pathname === '/api/fs/write') {
+      const body = await getBody();
+      const { filePath, content, baseMtime, force, encoding, bom } = body;
+      if (typeof filePath !== 'string' || !filePath || typeof content !== 'string') {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'filePath and content are required' }));
+        return true;
+      }
+      assertWritable(filePath);
+      const diskStat: fs.Stats | null = await fs.promises.stat(filePath).catch(() => null);
+      const existedBefore = !!diskStat;
+      if (!diskStat && !force && typeof baseMtime === 'number') {   // the editor knew this file; it was deleted outside
+        res.writeHead(409);
+        res.end(JSON.stringify({ success: false, conflict: true, deleted: true }));
+        return true;
+      }
+      await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+      if (diskStat && !force && typeof baseMtime === 'number' && diskStat.mtimeMs > baseMtime + 2 && diskStat.size < 8 * 1024 * 1024) {
+        // changed on disk since the editor read it: only a conflict when the content really differs
+        const onDisk = await readTextFile(filePath);
+        if (!onDisk || onDisk.text !== content) {
+          res.writeHead(409);
+          res.end(JSON.stringify({ success: false, conflict: true, mtimeMs: diskStat.mtimeMs }));
+          return true;
+        }
+      }
+      openedFiles.add(normPathKey(filePath));
+      await recordSnapshot(filePath, content);
+      await writeFileSerial(filePath, content, {
+        encoding: typeof encoding === 'string' && encoding ? encoding : undefined,
+        bom: typeof bom === 'boolean' ? bom : undefined,
+      });
+      if (typeof content === 'string') notifyDocumentSaved(filePath, content);
+      const isBuildFile = /^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|package\.json|tsconfig.*\.json|jsconfig\.json|cargo\.toml|go\.(mod|sum)|pyproject\.toml|requirements\.txt|tailwind\.config\.\w+)$/i.test(path.basename(filePath));
+      if (!existedBefore || isBuildFile) notifyWatchedFiles([{ path: filePath, type: existedBefore ? 2 : 1 }]);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, mtimeMs: (await fs.promises.stat(filePath)).mtimeMs }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/mtimes') {
+      const { paths } = await getBody();
+      const mtimes: Record<string, number | null> = {};
+      for (const p of Array.isArray(paths) ? paths.slice(0, 500) : []) {
+        try {
+          assertReadable(String(p));
+          mtimes[String(p)] = (await fs.promises.stat(String(p))).mtimeMs;
+        } catch {
+          mtimes[String(p)] = null;
+        }
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, mtimes }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/editorconfig') {
+      const file = url.searchParams.get('file');
+      if (!file) { res.writeHead(400); res.end('{"success":false}'); return true; }
+      const cfg = await editorConfigFor(file);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, config: cfg }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/create') {
+      const body = await getBody();
+      const { targetPath, isDir } = body;
+      const resolved = assertTrusted(targetPath, 'create');
+      if (isDir) {
+        fs.mkdirSync(resolved, { recursive: true });
+      } else {
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        if (!fs.existsSync(resolved)) {
+          fs.writeFileSync(resolved, newFileTemplate(resolved), 'utf-8');
+          notifyWatchedFiles([{ path: resolved, type: 1 }]);
+        }
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, path: resolved }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/scratch') {
+      const body = await getBody().catch(() => ({}));
+      const ext = typeof body.ext === 'string' && body.ext ? (body.ext.startsWith('.') ? body.ext : `.${body.ext}`) : '.txt';
+      const dir = path.join(os.homedir(), '.jetide', 'scratches');
+      fs.mkdirSync(dir, { recursive: true });
+      let n = 1;
+      let target = path.join(dir, `scratch${ext}`);
+      while (fs.existsSync(target)) {
+        target = path.join(dir, `scratch_${n}${ext}`);
+        n++;
+      }
+      fs.writeFileSync(target, '', 'utf8');
+      grantedPaths.add(target);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, path: target, name: path.basename(target) }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/delete') {
+      const body = await getBody();
+      const { targetPath } = body;
+      if (typeof targetPath !== 'string' || !targetPath || isBroadRoot(targetPath) ||
+          [...knownWorkspaces, ...grantedPaths].some((w) => isSameFile(targetPath, w))) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Refusing to delete this path' }));
+        return true;
+      }
+      assertTrusted(targetPath, 'delete');
+      if (fs.existsSync(targetPath)) {
+        try {
+          const st = fs.statSync(targetPath);
+          if (!st.isDirectory()) await snapshotExisting(targetPath, 'Before delete');
+        } catch {}
+        await moveToTrash(targetPath);
+        notifyWatchedFiles([{ path: targetPath, type: 3 }]);
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/rename') {
+      const body = await getBody();
+      const { oldPath, newPath, newName } = body;
+      if (!newPath && (!newName || /[\\/]/.test(newName) || newName === '.' || newName === '..')) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Invalid name' }));
+        return true;
+      }
+      const targetNewPath = newPath || path.join(path.dirname(oldPath), newName);
+      assertTrusted(oldPath, 'rename');
+      assertTrusted(targetNewPath, 'rename to');
+      if (fs.existsSync(oldPath) && fs.existsSync(targetNewPath) && !isSameFile(oldPath, targetNewPath)) {
+        res.writeHead(409);
+        res.end(JSON.stringify({ success: false, error: `'${path.basename(targetNewPath)}' already exists` }));
+      } else if (fs.existsSync(oldPath)) {
+        const mapped = await moveWithRefactor(oldPath, targetNewPath, body.updateImports !== false);
+        notifyWatchedFiles([{ path: oldPath, type: 3 }, { path: targetNewPath, type: 1 }, ...mapped.map((p) => ({ path: p, type: 2 as const }))]);
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, newPath: targetNewPath, updatedFiles: mapped }));
+      } else {
+        res.writeHead(404);
+        res.end(JSON.stringify({ success: false, error: 'Source file not found' }));
+      }
+      return true;
+    }
+
+    if (pathname === '/api/fs/copy') {
+      const body = await getBody();
+      const { srcPath, destPath } = body;
+      assertTrusted(destPath, 'copy to');
+      assertTrusted(srcPath, 'copy from');
+      if (fs.existsSync(destPath)) {
+        res.writeHead(409);
+        res.end(JSON.stringify({ success: false, error: 'Destination already exists' }));
+        return true;
+      }
+      if (fs.existsSync(srcPath)) {
+        fs.cpSync(srcPath, destPath, { recursive: true, errorOnExist: true, force: false });
+        notifyWatchedFiles([{ path: destPath, type: 1 }]);
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, destPath }));
+      } else {
+        res.writeHead(404);
+        res.end(JSON.stringify({ success: false, error: 'Source path not found' }));
+      }
+      return true;
+    }
+
+    if (pathname === '/api/fs/create-project') {
+      const { parentDir, name } = await getBody();
+      const n = typeof name === 'string' ? name.trim() : '';
+      const bad = (status: number, error: string) => { res.writeHead(status); res.end(JSON.stringify({ success: false, error })); return true; };
+      if (!n || n === '.' || n === '..' || /[\\/:*?"<>|]/.test(n)) return bad(400, 'Invalid project name');
+      const parent = path.resolve(String(parentDir || defaultDesktopDir));
+      if (!fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) return bad(400, 'Parent folder does not exist');
+      const dest = path.join(parent, n);
+      if (fs.existsSync(dest) && fs.readdirSync(dest).length > 0) return bad(409, `'${dest}' already exists and is not empty`);
+      fs.mkdirSync(dest, { recursive: true });
+      grantedPaths.add(dest);              // the user explicitly chose this location
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, path: dest }));
+      return true;
+    }
+
+    // Java Package Detection
+    if (pathname === '/api/java/detect-package') {
+      const targetDir = url.searchParams.get('dir') || '';
+      const pkg = detectJavaPackageForPath(targetDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, package: pkg }));
+      return true;
+    }
+
+    // Java Class / Interface / Record / Enum / Annotation Creation
+    if (pathname === '/api/java/create-class') {
+      const body = await getBody();
+      const { targetDir, name, kind, customPackage } = body;
+      if (!targetDir || !name) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'targetDir and name are required' }));
+        return true;
+      }
+
+      // Handle dotted names like 'com.example.Foo' or 'nested.Foo'
+      const parts = name.trim().split('.');
+      const className = parts.pop()!;
+      const subPackage = parts.join('/');
+
+      const isIdent = (s: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
+      if (!isIdent(className) || !parts.every(isIdent)) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: `'${name}' is not a valid Java name` }));
+        return true;
+      }
+      const finalDir = assertTrusted(subPackage ? path.join(targetDir, subPackage) : targetDir, 'create a class');
+      if (fs.existsSync(path.join(finalDir, `${className}.java`))) {
+        res.writeHead(409);
+        res.end(JSON.stringify({ success: false, error: `${className}.java already exists` }));
+        return true;
+      }
+      fs.mkdirSync(finalDir, { recursive: true });
+
+      const detectedPkg = customPackage !== undefined
+        ? [String(customPackage), ...parts].filter(Boolean).join('.')     // sub-packages from "a.b.Name" extend the parent package
+        : detectJavaPackageForPath(finalDir);
+      const pkgLine = detectedPkg ? `package ${detectedPkg};\n\n` : '';
+
+      let template = '';
+      switch (kind) {
+        case 'interface':
+          template = `${pkgLine}public interface ${className} {\n\n}\n`;
+          break;
+        case 'record':
+          template = `${pkgLine}public record ${className}() {\n\n}\n`;
+          break;
+        case 'enum':
+          template = `${pkgLine}public enum ${className} {\n\n}\n`;
+          break;
+        case 'annotation':
+          template = `${pkgLine}public @interface ${className} {\n\n}\n`;
+          break;
+        case 'class':
+        default:
+          template = `${pkgLine}public class ${className} {\n\n}\n`;
+          break;
+      }
+
+      const filePath = path.join(finalDir, `${className}.java`);
+      fs.writeFileSync(filePath, template, 'utf-8');
+
+      res.writeHead(200);
