@@ -1198,3 +1198,403 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
       fs.writeFileSync(filePath, template, 'utf-8');
 
       res.writeHead(200);
+      res.end(JSON.stringify({ success: true, filePath, name: `${className}.java` }));
+      return true;
+    }
+
+    // Create Package (nested directories from dot-separated name)
+    if (pathname === '/api/fs/create-package') {
+      const body = await getBody();
+      const { targetDir, packageName } = body;
+      if (!targetDir || !packageName) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'targetDir and packageName required' }));
+        return true;
+      }
+
+      const relativeParts = packageName.trim().split('.').filter(Boolean);
+      const fullPackageDir = assertTrusted(path.join(targetDir, ...relativeParts), 'create a package');
+      fs.mkdirSync(fullPackageDir, { recursive: true });
+
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, path: fullPackageDir }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/recent-projects') {
+      const extra = String(process.env.JETIDE_PROJECT_ROOTS || '').split(path.delimiter).filter(Boolean);
+      const recents = loadRecent().filter((r) => fs.existsSync(r));
+      // scan the folders YOU keep projects in (parents of recent workspaces), not a guessed list of names
+      const roots = [...new Set([defaultDesktopDir, ...extra, ...recents.map((r) => path.dirname(r))])].filter((r) => fs.existsSync(r));
+      const projects: any[] = [];
+      const seenProj = new Set<string>();
+      for (const root of roots) {
+        const isDesktop = root === defaultDesktopDir;
+        let entries: fs.Dirent[] = [];
+        try { entries = await fs.promises.readdir(root, { withFileTypes: true }); } catch { continue; }
+        const dirs = entries.filter((ent) => ent.isDirectory() && !ent.name.startsWith('.') && !isExcludedDir(ent.name) && ent.name !== '$RECYCLE.BIN');
+        const found = await mapLimit(dirs, 16, async (ent) => {
+          const fullPath = path.join(root, ent.name);
+          const desc = await detectProjectType(fullPath);
+          if (!isDesktop && desc === 'Project Folder') return null;
+          const st = await fs.promises.stat(fullPath).catch(() => null);
+          return st ? { name: ent.name, path: fullPath, desc, mtime: st.mtimeMs } : null;
+        });
+        for (const p of found) {
+          if (!p) continue;
+          const k = p.path.toLowerCase();
+          if (seenProj.has(k)) continue;
+          seenProj.add(k);
+          projects.push(p);
+        }
+      }
+      projects.sort((a, b) => b.mtime - a.mtime);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, projects: projects.slice(0, 60) }));
+      return true;
+    }
+
+    if (pathname === '/api/run/configs') {
+      const targetPath = url.searchParams.get('path') || defaultDesktopDir;
+      const configs = detectAllWorkspaceConfigs(targetPath);
+      let saved: Array<Record<string, any>> = [];
+      try { saved = readRunConfigFile(assertTrusted(targetPath, 'read run configurations of')); } catch {}
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, configs, saved }));
+      return true;
+    }
+
+    if (pathname === '/api/run/configs/save') {
+      const b = await getBody();
+      const ws = assertTrusted(b.workspace, 'save run configurations for');
+      const list = (Array.isArray(b.configs) ? b.configs : []).slice(0, 100)
+        .filter((c: any) => c && typeof c === 'object' && typeof c.name === 'string' && c.name.trim())
+        .map((c: any) => {
+          const { cwd, ...rest } = c;
+          // paths inside the project are stored relative, so the file can be shared between machines
+          const rel = typeof cwd === 'string' && cwd && insidePath(ws, cwd) ? (path.relative(ws, cwd).replace(/\\/g, '/') || '.') : cwd;
+          return { ...rest, cwd: rel };
+        });
+      fs.mkdirSync(path.dirname(RUN_CONFIG_FILE(ws)), { recursive: true });
+      await atomicWrite(RUN_CONFIG_FILE(ws), Buffer.from(JSON.stringify({ version: 1, configurations: list }, null, 2) + '\n'));
+      res.writeHead(200);
+      res.end('{"success":true}');
+      return true;
+    }
+
+    if (pathname === '/api/fs/browse') {
+      const home = os.homedir();
+      const roots: Array<{ name: string; path: string }> = [{ name: 'Home', path: home }];
+      const seenRoots = new Set<string>([normPathKey(home)]);
+      const addRoot = async (name: string, p: string) => {
+        const k = normPathKey(p);
+        if (seenRoots.has(k) || !(await isDirAsync(p))) return;
+        seenRoots.add(k);
+        roots.push({ name, path: p });
+      };
+      await addRoot('Desktop', defaultDesktopDir);
+      for (const d of ['Documents', 'Downloads']) await addRoot(d, path.join(home, d));
+      // the folders YOU keep projects in: parents of recently opened workspaces
+      for (const r of loadRecent().slice(0, 8)) await addRoot(path.basename(path.dirname(r)) || path.dirname(r), path.dirname(r));
+      if (process.platform === 'win32') {
+        const letters = Array.from({ length: 24 }, (_, i) => `${String.fromCharCode(67 + i)}:\\`);
+        const present = await Promise.all(letters.map((d) => isDirAsync(d)));
+        letters.forEach((d, i) => { if (present[i]) roots.push({ name: d, path: d }); });
+      } else roots.push({ name: '/', path: '/' });
+
+      let target = path.resolve(url.searchParams.get('path') || home);
+      while (!(await isDirAsync(target)) && path.dirname(target) !== target) target = path.dirname(target);   // deleted folder: nearest existing parent
+      if (!(await isDirAsync(target))) target = home;
+
+      let dirents: fs.Dirent[] = [];
+      try { dirents = await fs.promises.readdir(target, { withFileTypes: true }); } catch {}
+      const HIDE = new Set(['node_modules', '$RECYCLE.BIN', 'System Volume Information']);
+      const MARKERS: string[][] = [['.git', 'Git'], ['pom.xml', 'Maven'], ['build.gradle', 'Gradle'], ['package.json', 'Node'], ['Cargo.toml', 'Rust'], ['go.mod', 'Go'], ['pyproject.toml', 'Python'], ['requirements.txt', 'Python']];
+      const entries = await mapLimit(
+        dirents
+          .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !HIDE.has(e.name))
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .slice(0, 500),
+        24,
+        async (e) => {
+          const full = path.join(target, e.name);
+          const names = new Set(await fs.promises.readdir(full).catch(() => [] as string[]));
+          const kinds = [...new Set(MARKERS.filter(([f]) => names.has(f)).map(([, label]) => label))];
+          return { name: e.name, path: full, project: kinds.slice(0, 2).join(' · ') || undefined };
+        });
+      const parent = path.dirname(target) !== target ? path.dirname(target) : null;
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, path: target, parent, roots, entries }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/grant') {
+      const { path: p } = await getBody();
+      const abs = typeof p === 'string' && p ? path.resolve(p) : '';
+      let stat: fs.Stats | null = null;
+      try { stat = abs ? fs.statSync(abs) : null; } catch {}
+      if (!stat || isBroadRoot(abs)) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Choose a project folder or file (not a drive root, your home or Desktop folder)' }));
+        return true;
+      }
+      if (stat.isDirectory()) {
+        grantedPaths.add(abs);
+        watchRoot(abs);
+      } else {
+        openedFiles.add(normPathKey(abs));
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, path: abs }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/pick-folder') {
+      const selectedPath = await openNativeFolderPicker();
+      if (selectedPath) {
+        const abs = path.resolve(selectedPath);
+        grantedPaths.add(abs);
+        watchRoot(abs);
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, path: selectedPath }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/pick-file') {
+      const selectedPath = await openNativeFilePicker();
+      if (selectedPath) openedFiles.add(normPathKey(selectedPath));
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, path: selectedPath }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/reveal') {
+      const targetPath = url.searchParams.get('path') || '';
+      if (targetPath) revealInFileManager(targetPath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    if (pathname === '/api/history/list') {
+      const file = url.searchParams.get('file');
+      if (!file) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'file is required' })); return true; }
+      assertReadable(file);
+      const snapshots = await listSnapshots(file);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, snapshots }));
+      return true;
+    }
+
+    if (pathname === '/api/history/get') {
+      const file = url.searchParams.get('file');
+      const id = url.searchParams.get('id');
+      if (!file || !id) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'file and id are required' })); return true; }
+      assertReadable(file);
+      const buf = await readSnapshot(file, id);
+      if (!buf) {
+        res.writeHead(404);
+        res.end(JSON.stringify({ success: false, error: 'Snapshot not found' }));
+        return true;
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, content: buf.toString('utf8') }));
+      return true;
+    }
+
+    if (pathname === '/api/history/label') {
+      const { file, id, label } = await getBody();
+      if (!file || !id) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'file and id are required' })); return true; }
+      assertWritable(file);
+      const buf = await readSnapshot(file, id);
+      if (buf) await recordSnapshot(file, buf, typeof label === 'string' ? label : undefined);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    if (pathname === '/api/history/restore') {
+      const { file, id } = await getBody();
+      if (!file || !id) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'file and id are required' })); return true; }
+      assertWritable(file);
+      const buf = await readSnapshot(file, id);
+      if (!buf) {
+        res.writeHead(404);
+        res.end(JSON.stringify({ success: false, error: 'Snapshot not found' }));
+        return true;
+      }
+      await snapshotExisting(file, 'Before rollback');
+      await writeFileSerial(file, buf.toString('utf8'));
+      notifyWatchedFiles([{ path: path.resolve(file), type: 2 }]);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    // Git credential prompts (askpass), answers and cancel
+    if (pathname === '/api/git/askpass') {
+      const b = await getBody();
+      if (!secretOk(b.secret)) { res.writeHead(403); res.end('{"success":false}'); return true; }
+      const r = await askClient(String(b.prompt || '').slice(0, 300), String(b.op || ''), broadcastDiag);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, ...r }));
+      return true;
+    }
+    if (pathname === '/api/git/prompt-answer') {
+      const b = await getBody();
+      const ok = answerPrompt(String(b.id || ''), typeof b.value === 'string' ? b.value : undefined, b.cancelled === true);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: ok }));
+      return true;
+    }
+    if (pathname === '/api/git/cancel') {
+      const b = await getBody();
+      const a = activeGitOps.get(String(b.op || ''));
+      if (a) { a.cancelled = true; killProcessTree(a.child.pid); }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: !!a }));
+      return true;
+    }
+
+    // Git Endpoints
+    if (pathname === '/api/git/init') {
+      const body = await getBody();
+      const repoPath = body.repoPath || url.searchParams.get('path') || defaultDesktopDir;
+      const output = await execGit('init', repoPath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, output }));
+      return true;
+    }
+
+    if (pathname === '/api/git/status') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const gitDir = findGitRoot(repoPath);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ isGit: false }));
+        return true;
+      }
+
+      // Ensure .jetide/ is in .git/info/exclude so git ignores it silently
+      if (!excludePatched.has(gitDir)) {
+        excludePatched.add(gitDir);
+        try {
+          const excludePath = path.join(gitDir, '.git', 'info', 'exclude');
+          if (fs.existsSync(excludePath)) {
+            const content = fs.readFileSync(excludePath, 'utf8');
+            if (!content.includes('.jetide')) fs.appendFileSync(excludePath, '\n.jetide/\n.jetide\n');
+          }
+        } catch {}
+      }
+
+      const ignoredFlag = url.searchParams.get('ignored') === '0' ? '--ignored=no' : '--ignored=matching';
+      const statusOutput = await runGit(['status', '--porcelain=v1', '-z', '-b', ignoredFlag], gitDir);
+      const parsed = parseGitStatus(statusOutput, '', gitDir);
+      const gd = realGitDir(gitDir);
+      const has = (n: string) => !!gd && fs.existsSync(path.join(gd, n));
+      const operation = has('rebase-merge') || has('rebase-apply') ? 'rebase' : has('MERGE_HEAD') ? 'merge'
+        : has('CHERRY_PICK_HEAD') ? 'cherry-pick' : has('REVERT_HEAD') ? 'revert' : null;
+      res.writeHead(200);
+      res.end(JSON.stringify({ isGit: true, ...parsed, operation }));
+      return true;
+    }
+
+    if (pathname === '/api/git/branches') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const gitDir = findGitRoot(repoPath);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ isGit: false, current: null, local: [], remote: [], recent: [] }));
+        return true;
+      }
+      const [curR, refsR, headR, reflogR] = await Promise.all([
+        runGitResult(['branch', '--show-current'], gitDir),
+        runGitResult(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], gitDir),
+        runGitResult(['rev-parse', '--short', 'HEAD'], gitDir),
+        runGitResult(['reflog', '-n', '60', '--pretty=format:%gs'], gitDir),
+      ]);
+      const refs = refsR.out.split(/\r?\n/).filter(Boolean);
+      const local = refs.filter((r) => r.startsWith('refs/heads/')).map((r) => r.slice('refs/heads/'.length));
+      const remote = refs
+        .filter((r) => r.startsWith('refs/remotes/') && !r.endsWith('/HEAD'))
+        .map((r) => r.slice('refs/remotes/'.length));
+      const current = curR.out.trim() || (headR.ok ? `(detached ${headR.out.trim()})` : null);
+
+      const recentSet = new Set<string>();
+      for (const rLine of reflogR.out.split('\n')) {
+        const m = rLine.match(/checkout: moving from (\S+) to (\S+)/);
+        if (!m) continue;
+        for (const b of [m[2], m[1]]) if (local.includes(b)) recentSet.add(b);
+      }
+      const recent = Array.from(recentSet).slice(0, 5);
+
+      res.writeHead(200);
+      res.end(JSON.stringify({ isGit: true, current, local, remote, recent }));
+      return true;
+    }
+
+    if (pathname === '/api/git/pull') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const gitDir = findGitRoot(repoPath);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, error: 'Not a git repository' }));
+        return true;
+      }
+      const pullRemote = url.searchParams.get('remote');
+      const pullBranch = url.searchParams.get('branch');
+      const pullMode = url.searchParams.get('mode');
+      const pullArgs = ['pull', ...(pullMode === 'rebase' ? ['--rebase'] : pullMode === 'merge' ? ['--no-rebase'] : pullMode === 'ff-only' ? ['--ff-only'] : [])];
+      if (pullRemote) { pullArgs.push(assertRemote(pullRemote)); if (pullBranch) pullArgs.push(assertRef(pullBranch)); }
+      const r = await runGitResult(pullArgs, gitDir, { timeoutMs: 120_000 });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/push') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const gitDir = findGitRoot(repoPath);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, error: 'Not a git repository' }));
+        return true;
+      }
+      const pRemote = url.searchParams.get('remote');
+      const pBranch = url.searchParams.get('branch');
+      const tagMode = url.searchParams.get('tags');
+      const flags = [
+        ...(url.searchParams.get('force') === '1' ? ['--force-with-lease'] : []),
+        ...(tagMode === 'all' ? ['--tags'] : tagMode === 'current' || tagMode === '1' ? ['--follow-tags'] : []),
+        ...(url.searchParams.get('hooks') === '0' ? ['--no-verify'] : []),     // "Run Git hooks" unticked
+      ];
+      let r: GitResult;
+      if (pRemote && pBranch) {
+        const hasUpstream = (await runGitResult(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], gitDir)).ok;
+        r = await runGitResult(
+          ['push', ...flags, ...(hasUpstream ? [] : ['--set-upstream']), assertRemote(pRemote), `HEAD:refs/heads/${assertRef(pBranch)}`],
+          gitDir, { timeoutMs: 120_000 });
+      } else {
+        r = await runGitResult(['push', ...flags], gitDir, { timeoutMs: 120_000 });
+        if (!r.ok && /no upstream branch|--set-upstream/i.test(r.err)) {
+          const remote = (await runGitResult(['remote'], gitDir)).out.split(/\r?\n/).filter(Boolean)[0];
+          if (remote) r = await runGitResult(['push', ...flags, '--set-upstream', remote, 'HEAD'], gitDir, { timeoutMs: 120_000 });
+        }
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/repos') {
+      const root = path.resolve(url.searchParams.get('path') || defaultDesktopDir);
+      const found = new Set<string>();
+      const top = findGitRoot(root);
+      if (top) found.add(path.resolve(top));
+      // repositories below the workspace (monorepo packages, submodules, sibling checkouts)
+      const queue: Array<[string, number]> = [[root, 0]];
+      let budget = 4000;
+      while (queue.length && budget > 0) {
+        const [dir, depth] = queue.shift()!;
+        let ents: fs.Dirent[] = [];
