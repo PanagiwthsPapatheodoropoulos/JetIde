@@ -1598,3 +1598,403 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
       while (queue.length && budget > 0) {
         const [dir, depth] = queue.shift()!;
         let ents: fs.Dirent[] = [];
+        try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { continue; }
+        budget -= ents.length;
+        if (ents.some((e) => e.name === '.git')) found.add(path.resolve(dir));
+        if (depth >= 4) continue;
+        for (const e of ents) {
+          if (e.isDirectory() && !e.name.startsWith('.') && !isExcludedDir(e.name)) queue.push([path.join(dir, e.name), depth + 1]);
+        }
+      }
+      const repos = [...found].map((p) => ({ path: p, name: path.basename(p), rel: path.relative(root, p).replace(/\\/g, '/') }));
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, repos }));
+      return true;
+    }
+
+    if (pathname === '/api/git/push-preview') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || defaultDesktopDir);
+      if (!gitDir) { res.writeHead(200); res.end(JSON.stringify({ success: false, output: 'Not a git repository' })); return true; }
+      const [curR, upR, remR, refsR] = await Promise.all([
+        runGitResult(['branch', '--show-current'], gitDir),
+        runGitResult(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], gitDir),
+        runGitResult(['remote'], gitDir),
+        runGitResult(['for-each-ref', '--format=%(refname:short)', 'refs/remotes'], gitDir),
+      ]);
+      const branch = curR.out.trim();
+      if (!branch) { res.writeHead(200); res.end(JSON.stringify({ success: false, output: 'HEAD is detached - check out a branch to push' })); return true; }
+      const remotes = remR.out.split(/\r?\n/).filter(Boolean);
+      const upstream = upR.ok ? upR.out.trim() : '';
+      const remoteBranches = refsR.out.split(/\r?\n/).filter((x) => x && !x.endsWith('/HEAD'));
+      const wantRemote = url.searchParams.get('remote') || '';
+      const against = url.searchParams.get('against') || '';           // "origin/main": compare with THIS remote branch
+      const upRemote = remotes.find((x) => upstream.startsWith(x + '/'));
+      const remote = remotes.includes(wantRemote) ? wantRemote : (upRemote || (remotes.includes('origin') ? 'origin' : remotes[0] || ''));
+      const targetBranch = upRemote && remote === upRemote ? upstream.slice(upRemote.length + 1) : branch;
+      const fmt = '--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1e';
+      let logArgs: string[];
+      if (against && remoteBranches.includes(against)) logArgs = ['log', `${against}..HEAD`, '-n300', fmt];
+      else if (upstream && !wantRemote) logArgs = ['log', '@{u}..HEAD', '-n300', fmt];
+      else logArgs = ['log', 'HEAD', '--not', remote ? `--remotes=${remote}` : '--remotes', '-n300', fmt];
+      const logR = await runGitResult(logArgs, gitDir);
+      const commits = logR.out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
+        const [hash, shortHash, author, date, message] = rec.split('\x1f');
+        return { hash, shortHash, author, date, message };
+      });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, repoPath: gitDir, branch, upstream, remote, remotes, remoteBranches, targetBranch, commits }));
+      return true;
+    }
+
+    if (pathname === '/api/git/head-message') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || defaultDesktopDir);
+      if (!gitDir) { res.writeHead(200); res.end(JSON.stringify({ success: false, message: '' })); return true; }
+      const r = await runGitResult(['log', '-1', '--pretty=format:%B'], gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, message: r.ok ? r.out : '' }));
+      return true;
+    }
+
+    if (pathname === '/api/git/commit') {
+      const body = await getBody();
+      const { repoPath, message, amend, stageAll, files } = body;
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      const list: string[] = Array.isArray(files) ? files : [];
+      const msg = String(message ?? '').trim();
+      if (!amend && !msg) { res.writeHead(200); res.end(JSON.stringify({ success: false, output: 'Commit message is empty' })); return true; }
+      if (!gitDir) { res.writeHead(400); res.end(JSON.stringify({ success: false, output: 'Not a git repository' })); return true; }
+      if (amend) {
+        const hasHead = (await runGitResult(['rev-parse', '--verify', '-q', 'HEAD'], gitDir)).ok;
+        if (!hasHead) {
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: false, output: 'Cannot amend: repository has no commits yet.' }));
+          return true;
+        }
+      }
+      if (!amend && list.length === 0 && stageAll !== true) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, output: 'No files selected' }));
+        return true;
+      }
+      const addR = stageAll === true && list.length === 0
+        ? await runGitResult(['add', '-A'], gitDir)
+        : list.length > 0 ? await runGitResult(['add', '-A', '--', ...list], gitDir) : null;
+      if (addR && !addR.ok) {      // staging failed: committing now would silently commit the wrong set of files
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, output: (addR.out + addR.err).trim() || 'git add failed' }));
+        return true;
+      }
+
+      // git refuses "-- paths" while a merge / cherry-pick / revert is in progress (partial commit): commit the index instead
+      const midOp = (await Promise.all(['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']
+        .map((h) => runGitResult(['rev-parse', '-q', '--verify', h], gitDir)))).some((r) => r.ok);
+      const args = ['commit', ...(amend ? ['--amend'] : []), ...(msg ? ['-m', msg] : ['--no-edit'])];
+      if (list.length > 0 && !midOp) args.push('--', ...list);       // commit ONLY the chosen paths
+      const r = await runGitResult(args, gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/checkout') {
+      const body = await getBody();
+      const { repoPath, branch, createFromRemote } = body;
+      const gitDir = findGitRoot(repoPath || defaultDesktopDir) || repoPath;
+      if (!gitDir) { res.writeHead(400); res.end(JSON.stringify({ success: false, output: 'Not a git repository' })); return true; }
+      assertRef(branch);
+      const remotes = (await runGitResult(['remote'], gitDir)).out.split(/\r?\n/).filter(Boolean);
+      const remoteName = remotes.find((r) => String(branch).startsWith(r + '/'));
+      let r: GitResult;
+      if (createFromRemote && remoteName) {
+        const localName = String(branch).slice(remoteName.length + 1);
+        const exists = (await runGitResult(['rev-parse', '--verify', '--quiet', `refs/heads/${localName}`], gitDir)).ok;
+        r = exists
+          ? await runGitResult(['checkout', localName], gitDir)
+          : await runGitResult(['checkout', '-b', localName, '--track', branch], gitDir);
+      } else {
+        r = await runGitResult(['checkout', branch], gitDir);
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/delete-branch') {
+      const body = await getBody();
+      const { repoPath, branchName, force } = body;
+      assertRef(branchName);
+      const gitDir = findGitRoot(repoPath || defaultDesktopDir) || repoPath;
+      const r = await runGitResult(['branch', force ? '-D' : '-d', branchName], gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/create-branch') {
+      const body = await getBody();
+      const { repoPath, branchName, checkout = true, from } = body;
+      assertRef(branchName);
+      const startPoint = from ? [assertRef(from)] : [];          // "New Branch from Here" (commit / tag / branch)
+      const gitDir = findGitRoot(repoPath || defaultDesktopDir) || repoPath;
+      const r = await runGitResult(checkout ? ['checkout', '-b', branchName, ...startPoint] : ['branch', branchName, ...startPoint], gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/rename-branch') {
+      const { repoPath, oldName, newName } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      const r = await runGitResult(['branch', '-m', assertRef(oldName), assertRef(newName)], gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    // Compare two refs: commits only on either side + the files that differ between the two tips
+    if (pathname === '/api/git/compare') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || '');
+      if (!gitDir) { res.writeHead(200); res.end(JSON.stringify({ success: false, output: 'Not a git repository' })); return true; }
+      const base = assertRef(url.searchParams.get('base'));
+      const target = assertRef(url.searchParams.get('target'));
+      const fmt = '--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1e';
+      const commitsOf = (out: string) => out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
+        const [hash, shortHash, author, date, message] = rec.split('\x1f');
+        return { hash, shortHash, author, date, message };
+      });
+      const [ahead, behind, names, stat] = await Promise.all([
+        runGitResult(['log', `${base}..${target}`, '-n300', fmt, '--'], gitDir),
+        runGitResult(['log', `${target}..${base}`, '-n300', fmt, '--'], gitDir),
+        runGitResult(['diff', '--name-status', '-M', base, target, '--'], gitDir),
+        runGitResult(['diff', '--shortstat', base, target, '--'], gitDir),
+      ]);
+      if (!names.ok) { res.writeHead(200); res.end(JSON.stringify({ success: false, output: (names.err || names.out).trim() })); return true; }
+      const files = names.out.split(/\r?\n/).filter(Boolean).map((l) => {
+        const p = l.split('\t');
+        const status = p[0][0];
+        return { status, path: p[p.length - 1], oldPath: status === 'R' || status === 'C' ? p[1] : undefined };
+      });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, ahead: commitsOf(ahead.out), behind: commitsOf(behind.out), files, stat: stat.out.trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/merge') {
+      const body = await getBody();
+      const { repoPath, targetBranch } = body;
+      assertRef(targetBranch);
+      const gitDir = findGitRoot(repoPath || defaultDesktopDir) || repoPath;
+      const r = await runGitResult(['merge', targetBranch], gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/merge-abort') {
+      const body = await getBody();
+      const { repoPath } = body;
+      const gitDir = findGitRoot(repoPath || defaultDesktopDir) || repoPath;
+      const has = async (h: string) => (await runGitResult(['rev-parse', '-q', '--verify', h], gitDir)).ok;
+      const abortArgs = (await has('CHERRY_PICK_HEAD')) ? ['cherry-pick', '--abort']
+        : (await has('REVERT_HEAD')) ? ['revert', '--abort']
+        : (await has('MERGE_HEAD')) ? ['merge', '--abort']
+        : ['rebase', '--abort'];
+      const r = await runGitResult(abortArgs, gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/log') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const gitDir = findGitRoot(repoPath);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ commits: [] }));
+        return true;
+      }
+      const q = url.searchParams;
+      const limit = Math.min(1000, Math.max(1, parseInt(q.get('limit') || '200', 10) || 200));
+      const skip = Math.max(0, parseInt(q.get('skip') || '0', 10) || 0);
+      const fileParam = q.get('file');
+      const pathArgs = fileParam ? [fileParam] : q.getAll('paths');
+      const histDir = pathArgs[0] && path.isAbsolute(pathArgs[0]) ? (findGitRoot(path.dirname(pathArgs[0])) || gitDir) : gitDir;
+      const branch = q.get('branch');
+      const author = q.get('author');
+      const grep = q.get('grep');
+      const rx = !!grep && q.get('regex') === '1';
+      const logR = await runGitResult([
+        'log', `-n${limit}`, `--skip=${skip}`, '--date=relative', '--date-order',
+        '--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%aI%x1f%P%x1f%D%x1f%s%x1e',
+        ...(branch ? [assertRef(branch)] : fileParam ? [] : ['--branches', '--remotes', '--tags', 'HEAD']),
+        ...(author || grep ? [rx ? '--extended-regexp' : '--fixed-strings'] : []),
+        ...(author ? [`--author=${author}`] : []),
+        ...(grep ? [`--grep=${grep}`, ...(q.get('case') === '1' ? [] : ['--regexp-ignore-case'])] : []),
+        ...(q.get('since') ? [`--since=${q.get('since')}`] : []),
+        ...(q.get('until') ? [`--until=${q.get('until')}`] : []),
+        ...(fileParam ? ['--follow'] : []),
+        ...(pathArgs.length ? ['--', ...pathArgs] : []),
+      ], histDir);
+      const commits = logR.out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
+        const [hash, shortHash, author, email, date, iso, parents, refs, message] = rec.split('\x1f');
+        return {
+          hash, shortHash, author, email, date, iso, message,
+          parents: parents ? parents.split(' ') : [],
+          refs: refs ? refs.split(', ').filter(Boolean) : [],
+        };
+      });
+
+      res.writeHead(200);
+      res.end(JSON.stringify({ commits }));
+      return true;
+    }
+
+    if (pathname === '/api/git/log-meta') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || '');
+      let tags: string[] = [];
+      let authors: string[] = [];
+      if (gitDir) {
+        const [t, a] = await Promise.all([
+          runGitResult(['tag', '--sort=-creatordate'], gitDir),
+          runGitResult(['shortlog', '-sn', '--branches', '--remotes', 'HEAD'], gitDir),
+        ]);
+        tags = t.out.split(/\r?\n/).filter(Boolean);
+        authors = a.out.split(/\r?\n/).map((l) => l.replace(/^\s*\d+\s+/, '').trim()).filter(Boolean);
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, tags, authors }));
+      return true;
+    }
+
+    if (pathname === '/api/git/commit-details') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const commitHash = url.searchParams.get('hash') || 'HEAD';
+      const gitDir = findGitRoot(repoPath);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, files: [], stat: '' }));
+        return true;
+      }
+      assertRef(commitHash);
+      const namesR = await runGitResult(['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', '--root', commitHash], gitDir);
+      const parseNames = (out: string) => out.split(/\r?\n/).filter(Boolean).map((l) => {
+        const p = l.split('\t');
+        const status = p[0][0];
+        return { status, path: p[p.length - 1], oldPath: status === 'R' || status === 'C' ? p[1] : undefined };
+      });
+      let files = parseNames(namesR.out);
+      let statSummary = '';
+      if (files.length === 0) {                 // merge commit: compare with the first parent
+        const m = await runGitResult(['diff', '--name-status', '-M', `${commitHash}^1`, commitHash], gitDir);
+        if (m.ok) {
+          files = parseNames(m.out);
+          statSummary = (await runGitResult(['diff', '--shortstat', `${commitHash}^1`, commitHash], gitDir)).out.trim();
+        }
+      }
+      if (!statSummary) statSummary = (await runGitResult(['show', '--shortstat', '--format=', commitHash], gitDir)).out.trim();
+
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, files, stat: statSummary }));
+      return true;
+    }
+
+    if (pathname === '/api/git/diff') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const filePath = url.searchParams.get('file') || '';
+      const gitDir = findGitRoot(repoPath);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ diff: '' }));
+        return true;
+      }
+      
+      const diffOutput = await runGit(['diff', 'HEAD', '--', filePath], gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ diff: diffOutput }));
+      return true;
+    }
+
+    // Add to VCS (git add)
+    if (pathname === '/api/git/add') {
+      const body = await getBody();
+      const { repoPath, files } = body;
+      const gitDir = findGitRoot(repoPath || defaultDesktopDir) || repoPath;
+      const addR = await runGitResult(['add', '-A', '--', ...(files && files.length ? files : ['.'])], gitDir);
+      if (!addR.ok) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, output: (addR.out + addR.err).trim() }));
+        return true;
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    // Rollback / Discard changes (git checkout / reset / clean)
+    if (pathname === '/api/git/rollback') {
+      const body = await getBody();
+      const { repoPath, files, deleteLocalCopies = false } = body;
+      const gitDir = findGitRoot(assertTrustedRepo(repoPath, 'roll back changes in')) || repoPath;
+      const failures: string[] = [];
+      const track = (r: GitResult, f: string) => { if (!r.ok) failures.push(`${f}: ${(r.err || r.out).trim().split('\n').pop()}`); };
+      const entries = new Map<string, { x: string; y: string; orig?: string }>();
+      const renamedFrom = new Map<string, string>();          // old path -> new path
+      const handled = new Set<string>();
+      if (files && files.length > 0) {
+        const tok = (await runGit(['status', '--porcelain=v1', '-z'], gitDir)).split('\0');
+        for (let i = 0; i < tok.length; i++) {
+          const t = tok[i];
+          if (t.length < 4 || t[2] !== ' ') continue;
+          const x = t[0], y = t[1];
+          const p = t.slice(3).replace(/\/$/, '');
+          let orig: string | undefined;
+          if (x === 'R' || x === 'C') orig = (tok[++i] || '').replace(/\/$/, '');
+          entries.set(p, { x, y, orig });
+          if (orig && x === 'R') renamedFrom.set(orig, p);
+        }
+        for (const file of files) {
+          const absPath = path.isAbsolute(file) ? file : path.resolve(gitDir, file);
+          const relToRepo = path.relative(gitDir, absPath);
+          if (!relToRepo || relToRepo.startsWith('..') || path.isAbsolute(relToRepo)) continue;   // never touch the repo root or anything outside it
+          const gitFileArg = relToRepo.replace(/\\/g, '/');
+          if (handled.has(gitFileArg)) continue;
+          const e = entries.get(gitFileArg.replace(/\/$/, ''));
+          const movedTo = !e ? renamedFrom.get(gitFileArg) : undefined;
+          if ((e && e.x === 'R' && e.orig) || movedTo) {
+            // rolling back either half of a rename restores the old file and removes the new one
+            const oldRel = e ? (e.orig as string) : gitFileArg;
+            const newRel = e ? gitFileArg : (movedTo as string);
+            track(await runGitResult(['reset', '-q', 'HEAD', '--', newRel, oldRel], gitDir), newRel);
+            track(await runGitResult(['checkout', 'HEAD', '--', oldRel], gitDir), oldRel);
+            const newAbs = path.resolve(gitDir, newRel);
+            if (insidePath(gitDir, newAbs) && newAbs !== path.resolve(gitDir) && fs.existsSync(newAbs)) {
+              await snapshotExisting(newAbs, 'Before rollback');
+              await moveToTrash(newAbs);
+            }
+            handled.add(oldRel);
+            handled.add(newRel);
+            continue;
+          }
+          if (!e) continue;                                     // already clean: nothing to roll back
+          const trimmedSt = e.x === '?' ? '??' : e.x === ' ' ? e.y : e.x;
+
+          if (trimmedSt.startsWith('??')) {
+            // Untracked: only delete if deleteLocalCopies is true
+            if (deleteLocalCopies && fs.existsSync(absPath)) {
+              await snapshotExisting(absPath, 'Before rollback');
+              await moveToTrash(absPath);
+            }
+          } else if (trimmedSt.startsWith('A')) {
+            // Staged newly added file: reset from index, optionally delete local copy
+            track(await runGitResult(['reset', 'HEAD', '--', gitFileArg], gitDir), gitFileArg);
+            if (deleteLocalCopies && fs.existsSync(absPath)) {
+              await snapshotExisting(absPath, 'Before rollback');
+              await moveToTrash(absPath);
+            }
+          } else {
+            // Modified or deleted: checkout from HEAD
+            if (fs.existsSync(absPath)) await snapshotExisting(absPath, 'Before rollback');
+            track(await runGitResult(['checkout', 'HEAD', '--', gitFileArg], gitDir), gitFileArg);
+          }
+        }
+      }
