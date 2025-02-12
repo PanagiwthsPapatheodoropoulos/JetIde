@@ -1998,3 +1998,403 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
           }
         }
       }
+      refreshDiskDocs();
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: failures.length === 0, output: failures.join('\n') }));
+      return true;
+    }
+
+    if (pathname === '/api/git/file-at-head') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const filePath = url.searchParams.get('file') || '';
+      const ref = url.searchParams.get('ref') || 'HEAD';
+      const gitDir = findGitRoot(repoPath);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, existsInHead: false, content: '' }));
+        return true;
+      }
+      
+      let relPath = path.isAbsolute(filePath) ? path.relative(gitDir, filePath) : filePath;
+      relPath = relPath.replace(/\\/g, '/');
+
+      try {
+        assertRef(ref);
+        const headR = await runGitResult(['show', `${ref}:${relPath}`], gitDir);
+        const existsInHead = headR.ok;
+        const cleanHeadContent = headR.ok ? headR.out : '';
+
+        const absPath = path.isAbsolute(filePath) ? filePath : path.resolve(gitDir, relPath);
+        const localContent = (await readTextFile(absPath))?.text ?? '';
+        const hasDiff = !existsInHead || (cleanHeadContent !== localContent);
+
+        res.writeHead(200);
+        res.end(JSON.stringify({
+          success: true,
+          existsInHead,
+          content: cleanHeadContent,
+          hasDiff
+        }));
+      } catch (err: any) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, existsInHead: false, content: '', error: err.message }));
+      }
+      return true;
+    }
+
+    // Git Blame / Annotate endpoint (Full line-porcelain parsing with caching)
+    if (pathname === '/api/git/blame') {
+      const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+      const filePath = url.searchParams.get('file') || '';
+      const gitDir = findGitRoot(repoPath) || (filePath ? findGitRoot(path.dirname(filePath)) : null);
+      if (!gitDir) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, isGit: false, lines: [] }));
+        return true;
+      }
+
+      let relPath = path.isAbsolute(filePath) ? path.relative(gitDir, filePath) : filePath;
+      relPath = relPath.replace(/\\/g, '/');
+      const absPath = path.isAbsolute(filePath) ? filePath : path.resolve(gitDir, relPath);
+
+      if (!(await exists(absPath))) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, isGit: true, untracked: true, lines: [] }));
+        return true;
+      }
+
+      try {
+        const stat = await fs.promises.stat(absPath);
+        const [headR, userR] = await Promise.all([
+          runGitResult(['rev-parse', 'HEAD'], gitDir),
+          userNameCache.has(gitDir) ? Promise.resolve(null) : runGitResult(['config', 'user.name'], gitDir),
+        ]);
+        const head = headR.out.trim();
+        if (userR) userNameCache.set(gitDir, userR.out.trim());
+        const userName = userNameCache.get(gitDir) ?? '';
+        const cacheKey = `${gitDir}:${relPath}`;
+        const cached = blameCache.get(cacheKey);
+        if (cached && cached.mtimeMs === stat.mtimeMs && cached.head === head) {
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, isGit: true, lines: cached.lines, content: cached.content, userName }));
+          return true;
+        }
+
+        const contentBefore = (await readTextFile(absPath))?.text ?? '';
+        let rawOutput = await runGit(['blame', '--line-porcelain', '--', relPath], gitDir);
+        if (!rawOutput || rawOutput.includes('fatal: no such path') || rawOutput.includes('fatal: ambiguous argument')) {
+          rawOutput = await runGit(['blame', '--line-porcelain', 'HEAD', '--', relPath], gitDir);
+        }
+        if (!rawOutput || rawOutput.includes('fatal: no such path') || rawOutput.includes('fatal: ambiguous argument')) {
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, isGit: true, untracked: true, lines: [] }));
+          return true;
+        }
+
+        const lines = parseGitBlamePorcelain(rawOutput);
+        if (((await readTextFile(absPath))?.text ?? '') === contentBefore) {
+          blameCache.set(cacheKey, { mtimeMs: stat.mtimeMs, head, lines, content: contentBefore });
+        }
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, isGit: true, lines, content: contentBefore, userName }));
+      } catch (err: any) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, isGit: true, lines: [], error: err.message }));
+      }
+      return true;
+    }
+
+    if (pathname === '/api/env/shells') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, shells: detectShells() }));
+      return true;
+    }
+
+    if (pathname === '/api/env/detect') {
+      const python = userSettings.pythonPath || resolveOnPathSync(process.platform === 'win32' ? 'python' : 'python3') || resolveOnPathSync('python') || '';
+      const git = userSettings.gitPath || resolveOnPathSync('git') || '';
+      const node = resolveOnPathSync('node') || '';
+      let java = userSettings.javaPath || process.env.JAVA_HOME || '';
+      if (!java) {
+        const javac = resolveOnPathSync('javac');
+        if (javac) { try { java = path.dirname(path.dirname(fs.realpathSync(javac))); } catch {} }
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({
+        success: true,
+        env: { python, git, java, node, home: os.homedir(), desktop: defaultDesktopDir, platform: process.platform, sep: path.sep, logFile: LOG_FILE },
+      }));
+      return true;
+    }
+
+    if (pathname === '/api/settings') {
+      const b = await getBody();
+      const clean = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+      const prevJava = userSettings.javaPath;
+      const prevPython = userSettings.pythonPath;
+      const idle = Number(b.lspIdleMinutes);
+      if (b.lspIdleMinutes !== undefined && Number.isFinite(idle) && idle >= 0) setLspIdleMinutes(idle);
+      userSettings.pythonPath = clean(b.pythonPath);
+      userSettings.javaPath = clean(b.javaPath);
+      userSettings.gitPath = clean(b.gitPath);
+      if (b.excludedFolders !== undefined) { setUserExcludes(String(b.excludedFolders).split(/[,\n]/)); fileListCache.clear(); }
+      process.env.JETIDE_GIT_PATH = userSettings.gitPath || '';
+      userNameCache.clear();
+      process.env.JETIDE_JAVA_HOME = userSettings.javaPath || '';
+      process.env.JETIDE_PYTHON_OVERRIDE = userSettings.pythonPath || '';
+      invalidateJavaRuntimeCache();
+      resetJdkInfoCache();
+      resetLspFailures();
+      // runtimes / interpreter are only read at server start, so a changed JDK or Python needs a restart to take effect
+      const restart: string[] = [];
+      const firstPush = !settingsSeen;      // the client re-sends saved settings on every start: that is not a "change"
+      settingsSeen = true;
+      if (!firstPush && prevJava !== userSettings.javaPath) restart.push('java');
+      if (!firstPush && prevPython !== userSettings.pythonPath) restart.push('python');
+      if (restart.length) {
+        restartLanguageServers(restart);
+        if (activeWorkspace) warmupWorkspace(activeWorkspace);
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+
+    // Universal Runner Endpoints
+    if (pathname === '/api/run/execute') {
+      const body = await getBody();
+      const { filePath, cwd, config } = body;
+      const append = body.append === true;      // compound run: keep what is already running
+
+      if (!append) {
+        runSeq++;                               // BEFORE killing: the old processes' exit events are now ignored (fixes a console-wipe race)
+        const old = [...runProcs];
+        runProcs.clear();
+        activeRunProcess = null;
+        await Promise.all(old.map((p) => new Promise<void>((r) => killProcessTree(p.pid, () => r()))));
+      }
+
+      if (!(config && config.command) && (typeof filePath !== 'string' || !filePath)) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'No file or run configuration given' }));
+        return true;
+      }
+      const runConfig: any = (config && config.command) ? config : await detectRunnerConfig(filePath, cwd);
+      const quoteArg = (a: string) => (/\s/.test(a) && !/^".*"$/.test(a) ? `"${a}"` : a);
+      const mainClassArgs = runConfig.command === 'java' && runConfig.mainClass ? [runConfig.mainClass] : [];
+      const args: string[] = [
+        ...(runConfig.args || []),
+        ...mainClassArgs,
+        ...((runConfig.programArgs || '').match(/"[^"]*"|'[^']*'|\S+/g) || []),
+      ];
+      const extraEnv: Record<string, string> = {};
+      if (runConfig.env && typeof runConfig.env === 'object') {
+        for (const [k, v] of Object.entries(runConfig.env)) if (/^[A-Za-z_]\w*$/.test(k)) extraEnv[k] = String(v);
+      }
+      for (const pair of String(runConfig.envVars || '').split(';')) {
+        const i = pair.indexOf('=');
+        if (i > 0) extraEnv[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      }
+
+      const startedAt = Date.now();
+      runStartTime = startedAt;
+      broadcastRunOutput('start', { command: runConfig.command, args, name: runConfig.name, append, cwd: runConfig.cwd || cwd });
+
+      const commandLine = [runConfig.command, ...args.map(quoteArg)].join(' ');
+      const runCwd: string = runConfig.cwd || cwd || '';
+      // inside a running dev container the command runs there (docker exec), otherwise on the host as before
+      const inContainer = runCwd ? execInContainer(runCwd, runCwd, commandLine, { PYTHONUNBUFFERED: '1', FORCE_COLOR: '1', ...extraEnv }) : null;
+      const proc = inContainer
+        ? spawn(inContainer.file, inContainer.args, { windowsHide: true, detached: process.platform !== 'win32', env: process.env })
+        : spawn(process.platform === 'win32' ? `chcp 65001>nul & ${commandLine}` : commandLine, {
+            cwd: runCwd,
+            shell: true,
+            windowsHide: true,
+            detached: process.platform !== 'win32',
+            env: { ...process.env, ...(userSettings.javaPath ? { JAVA_HOME: userSettings.javaPath } : {}), ...extraEnv, PYTHONUNBUFFERED: '1', FORCE_COLOR: '1' },
+          });
+      activeRunProcess = proc;
+      runProcs.add(proc);
+      proc.stdin?.on('error', () => {});      // EPIPE when the process already exited
+      proc.stdout?.setEncoding('utf8');
+      proc.stderr?.setEncoding('utf8');
+
+      const myRun = runSeq;
+      proc.stdout?.on('data', (chunk) => { if (myRun === runSeq) broadcastRunOutput('stdout', { data: String(chunk) }); });
+      proc.stderr?.on('data', (chunk) => { if (myRun === runSeq) broadcastRunOutput('stderr', { data: String(chunk) }); });
+      proc.on('error', (e) => { if (myRun === runSeq) broadcastRunOutput('stderr', { data: `${e.message}\n` }); });
+      proc.on('close', (code) => {
+        runProcs.delete(proc);
+        if (activeRunProcess === proc) activeRunProcess = [...runProcs].pop() ?? null;
+        if (myRun !== runSeq) return;                 // a newer run already took over the console
+        const duration = ((Date.now() - startedAt) / 1000).toFixed(2);
+        broadcastRunOutput('exit', { code, duration, name: runConfig.name, remaining: runProcs.size });
+      });
+
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, config: runConfig }));
+      return true;
+    }
+
+    if (pathname === '/api/run/stdin') {
+      const { data } = await getBody();
+      const alive = !!activeRunProcess?.stdin && typeof data === 'string';
+      if (alive) activeRunProcess!.stdin!.write(data);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: alive }));
+      return true;
+    }
+
+    if (pathname === '/api/run/stop') {
+      for (const p of runProcs) killProcessTree(p.pid);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    // Proactive background LSP server warmup for open tabs & newly active files
+    if (pathname === '/api/lsp/warmup') {
+      const body = await getBody();
+      const { language, workspacePath, filePath } = body;
+      if (typeof language === 'string' && typeof workspacePath === 'string') noteLanguage(workspacePath, language);   // next start boots what you actually use
+      void warmupLspServer(language, workspacePath, filePath).catch(() => {});   // never hold the HTTP connection open
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, started: true }));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/warmup-workspace') {
+      const { workspacePath, eager } = await getBody();
+      resetLspFailures();
+      if (typeof workspacePath === 'string' && workspacePath) {
+        activeWorkspace = workspacePath;
+        if (!isBroadRoot(workspacePath)) { rememberWorkspace(workspacePath); knownWorkspaces.add(path.resolve(workspacePath)); }
+      }
+      const languages = typeof workspacePath === 'string' ? warmupWorkspace(workspacePath, eager !== false) : [];
+      if (languages.includes('java')) void jdkImportCandidates('Object');   // spawns `jar tf src.zip`: only worth it for Java projects
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, languages }));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/documentSymbols') {
+      const { language, filePath, code, workspacePath } = await getBody();
+      const r = await lspDocumentSymbols(language, filePath, code, workspacePath);
+      res.writeHead(200);
+      res.end(JSON.stringify(r));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/close') {
+      const { filePath } = await getBody();
+      if (typeof filePath === 'string') closeDocument(filePath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/sync') {
+      const { language, filePath, code, workspacePath } = await getBody();
+      let synced = false;
+      if (typeof language === 'string' && typeof filePath === 'string' && typeof code === 'string') {
+        synced = await syncDocument(language, filePath, code, workspacePath || '');
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, synced }));
+      return true;
+    }
+
+    // Completion: the language server is the answer. Boot fallback (keywords/snippets/symbols) only when it cannot answer.
+    if (pathname === '/api/lsp/completion') {
+      const body = await getBody();
+      const language = typeof body.language === 'string' ? body.language : '';
+      const code = typeof body.code === 'string' ? body.code : '';
+      const line = typeof body.line === 'number' ? body.line : 1;
+      const column = typeof body.column === 'number' ? body.column : 1;
+      const filePath = typeof body.filePath === 'string' ? body.filePath : '';
+      const workspacePath = typeof body.workspacePath === 'string' ? body.workspacePath : '';
+      const ctx = typeof body.ctx === 'string' ? body.ctx : 'code';   // 'code' | 'string' | 'classname' | 'comment' (client tokenizer)
+
+      let aborted = false;
+      res.on('close', () => { if (!res.writableFinished) aborted = true; });
+      const send = (payload: object): boolean => { res.writeHead(200); res.end(JSON.stringify(payload)); return true; };
+
+      if (ctx === 'comment') return send({ success: true, completions: [] });
+
+      if (ctx === 'classname' && projectUsesTailwind(filePath, workspacePath)) {
+        try {
+          const ext = path.extname(filePath).toLowerCase();
+          const twLanguage = ({ '.tsx': 'typescriptreact', '.jsx': 'javascriptreact', '.ts': 'typescript', '.js': 'javascript', '.vue': 'vue', '.css': 'css' } as Record<string, string>)[ext] ?? 'html';
+          const tw = await lspTailwindCompletions(filePath, code, line, column, workspacePath, twLanguage);
+          if (tw.success && tw.completions.length > 0) return send({ success: true, source: 'lsp', completions: tw.completions.slice(0, 300) });
+        } catch (e) { console.error('[backendServer] tailwind LSP completion failed:', e); }
+        return send({ success: true, completions: [] });          // client keeps its bundled catalogue as the only static gap-filler
+      }
+
+      let lspResult: LspCompletionResult = { success: false, completions: [] };
+      try { lspResult = await lspCompletion(language, filePath, code, line, column, workspacePath); } catch {}
+      if (aborted) return true;
+
+      // A warm server that says "nothing" is right. A cold / importing one is not trusted.
+      if (lspResult.success && (lspResult.completions.length > 0 || isLspReady(language, filePath, workspacePath))) {
+        return send({
+          success: true, source: 'lsp', isIncomplete: !!lspResult.isIncomplete,
+          completions: lspResult.completions.map((c: any, i: number) => ({ ...c, sortText: `0_${c.sortText ?? String(i).padStart(5, '0')}` })),
+        });
+      }
+      if (ctx === 'string' || ctx === 'classname') return send({ success: true, completions: [] });
+
+      // isIncomplete => Monaco re-queries on the next keystroke until the real server answers
+      return send({
+        success: true, source: 'boot',
+        isIncomplete: isLspStarting(language, filePath, workspacePath),
+        completions: bootCompletions(language, linePrefixOf(code, line, column), workspacePath),
+      });
+    }
+        if (pathname === '/api/lsp/workspace-changed') {
+      const { workspacePath } = await getBody();
+      if (typeof workspacePath === 'string' && workspacePath) notifyWorkspaceChanged(workspacePath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/restart') {
+      const { workspacePath, clean } = await getBody();
+      restartAllLanguageServers(typeof workspacePath === 'string' ? workspacePath : activeWorkspace, clean === true);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/uses-tailwind') {
+      const fp = url.searchParams.get('filePath') || '';
+      const ws = url.searchParams.get('workspacePath') || '';
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, usesTailwind: projectUsesTailwind(fp, ws) }));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/documentColor') {
+      const { filePath, code, workspacePath } = await getBody();
+      let colors: any[] = [];
+      const ws = typeof workspacePath === 'string' && workspacePath ? workspacePath : activeWorkspace;
+      if (typeof filePath === 'string' && typeof code === 'string' && projectUsesTailwind(filePath, ws)) {
+        const ext = path.extname(filePath).toLowerCase();
+        const twLanguage = ({ '.tsx': 'typescriptreact', '.jsx': 'javascriptreact', '.ts': 'typescript', '.js': 'javascript', '.vue': 'vue', '.css': 'css' } as Record<string, string>)[ext] ?? 'html';
+        colors = await lspTailwindColors(filePath, code, ws, twLanguage);
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, colors }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/symbols') {
+      const root = url.searchParams.get('path') || '';
+      const q = (url.searchParams.get('q') || '').toLowerCase();
+      const out: Array<{ name: string; kind: string; filePath: string; line: number; column: number; rank: number }> = [];
+      if (root && q && fs.existsSync(root) && !isBroadRoot(root)) {
+        assertTrusted(root, 'search symbols in');
+        const rank = (n: string) => { const l = n.toLowerCase(); return l === q ? 0 : l.startsWith(q) ? 1 : l.includes(q) ? 2 : -1; };
+        const seen = new Set<string>();
