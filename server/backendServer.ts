@@ -2398,3 +2398,403 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
         assertTrusted(root, 'search symbols in');
         const rank = (n: string) => { const l = n.toLowerCase(); return l === q ? 0 : l.startsWith(q) ? 1 : l.includes(q) ? 2 : -1; };
         const seen = new Set<string>();
+        // 1) real servers (any language that has one)
+        for (const s of await lspWorkspaceSymbols(root, url.searchParams.get('q') || '')) {
+          const r = rank(s.name);
+          if (r < 0) continue;
+          seen.add(`${s.filePath.toLowerCase()}:${s.line}:${s.name}`);
+          out.push({ name: s.name, kind: s.kind, filePath: s.filePath, line: s.line, column: s.column, rank: r });
+          allowRead(s.filePath);
+        }
+        // 2) cold index fills the rest (servers still booting / languages without a server)
+        for (const [name, defs] of indexWorkspaceSymbols(root).symbols) {
+          const r = rank(name);
+          if (r < 0) continue;
+          for (const d of defs) {
+            if (seen.has(`${d.filePath.toLowerCase()}:${d.line}:${name}`)) continue;
+            out.push({ name, kind: d.kind, filePath: d.filePath, line: d.line, column: d.column, rank: r + 3 });
+            allowRead(d.filePath);
+          }
+          if (out.length > 400) break;
+        }
+        out.sort((a, b) => a.rank - b.rank || a.name.length - b.name.length);
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, symbols: out.slice(0, 50) }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/find-files') {
+      const root = url.searchParams.get('path') || '';
+      const q = (url.searchParams.get('q') || '').trim();
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+      let out: Array<{ name: string; path: string }> = [];
+      if (root && fs.existsSync(root) && !isBroadRoot(root)) {
+        assertTrusted(root, 'list files in');
+        const files = await listFilesAsync(root);
+        let rows = findRows.get(root);
+        if (!rows || rows.src !== files) {
+          rows = { src: files, items: files.map((p) => { const nm = path.basename(p); return { name: nm, nameL: nm.toLowerCase(), path: p, pathL: p.toLowerCase() }; }) };
+          findRows.set(root, rows);
+        }
+        const items = rows.items;
+        if (!q) out = items.slice(0, limit).map((r) => ({ name: r.name, path: r.path }));
+        else {
+          const ql = q.toLowerCase();
+          const hits: Array<{ i: number; s: number }> = [];
+          for (let i = 0; i < items.length; i++) {
+            const r = items[i];
+            const s = Math.max(fuzzyScore(q, r.name, ql, r.nameL) * 2, fuzzyScore(q, r.path, ql, r.pathL));
+            if (s >= 0) hits.push({ i, s });
+          }
+          hits.sort((a, b) => b.s - a.s || items[a.i].name.localeCompare(items[b.i].name));
+          out = hits.slice(0, limit).map(({ i }) => ({ name: items[i].name, path: items[i].path }));
+        }
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, files: out }));
+      return true;
+    }
+
+    if (pathname === '/api/fs/list-files') {
+      const root = url.searchParams.get('path') || '';
+      let files: string[] = [];
+      if (root && fs.existsSync(root) && !isBroadRoot(root)) {
+        assertTrusted(root, 'list files in');
+        const hit = fileListCache.get(root);
+        if (hit && Date.now() - hit.t < 3_000) files = hit.files;
+        else {
+          files = (await listFilesAsync(root)).slice(0, 50000);
+          if (fileListCache.size > 20) fileListCache.clear();
+          fileListCache.set(root, { t: Date.now(), files });
+        }
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, files: files.map((f) => ({ name: path.basename(f), path: f })) }));
+      return true;
+    }
+
+    // Lazy LSP Completion Item Resolve Endpoint (on-demand Javadoc, documentation, auto-imports)
+    if (pathname === '/api/lsp/resolve') {
+      const body = await getBody();
+      const { language, filePath, workspacePath, item } = body;
+      const resolved = await lspResolveItem(language, filePath, workspacePath, item);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, item: resolved }));
+      return true;
+    }
+
+    // Go to Definition (Ctrl+Click / F12)
+    if (pathname === '/api/lsp/definition') {
+      const body = await getBody();
+      const { word, line, column, filePath, code, workspacePath, language } = body;
+      // Try real LSP definition first
+      const lspDef = await lspDefinition(language, filePath, code, line, column, workspacePath);
+      if (lspDef.found && lspDef.filePath && fs.existsSync(lspDef.filePath)) {
+        allowRead(lspDef.filePath);
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, ...lspDef }));
+        return true;
+      }
+      if (isLspReady(language, filePath, workspacePath)) {      // a ready server's "not found" is the answer
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, found: false }));
+        return true;
+      }
+      // Fall back to regex engine (only while no real server can answer)
+      const def = await resolveSymbolDefinition(word, line, column, filePath, code, workspacePath);
+      if (def?.found && def.filePath) allowRead(def.filePath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, ...def }));
+      return true;
+    }
+
+    // Number of type parameters of the type under the cursor (List -> 1, Map -> 2), read from its real declaration
+    if (pathname === '/api/lsp/typeParams') {
+      const { language, filePath, code, line, column, name, workspacePath } = await getBody();
+      let arity = 0;
+      try {
+        let def: any = await lspDefinition(language, filePath, code, line, column, workspacePath);
+        if (!def?.found) def = await resolveSymbolDefinition(name, line, column, filePath, code, workspacePath);
+        if (def?.found && def.filePath && fs.existsSync(def.filePath)) {
+          const key = `${def.filePath}|${name}`;
+          if (!arityCache.has(key) && fs.statSync(def.filePath).size < 2_000_000) {
+            arityCache.set(key, countTypeParams(fs.readFileSync(def.filePath, 'utf-8'), String(name)));
+          }
+          arity = arityCache.get(key) ?? 0;
+        }
+      } catch {}
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, arity }));
+      return true;
+    }
+
+    // Hover Tooltip (Resolved Datatype, Javadocs, Docstrings)
+    if (pathname === '/api/lsp/hover') {
+      const body = await getBody();
+      const { word, line, column, filePath, code, workspacePath, language } = body;
+      const lspHov = await lspHover(language, filePath, code, line, column, workspacePath);
+      if (lspHov.found) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, ...lspHov }));
+        return true;
+      }
+      if (isLspReady(language, filePath, workspacePath)) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, found: false }));
+        return true;
+      }
+      const hover = resolveSymbolHover(word, line, column, filePath, code, workspacePath, language);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, ...hover }));
+      return true;
+    }
+
+    // Signature Help (Parameter Hints for methods and annotations)
+    if (pathname === '/api/lsp/signature') {
+      const body = await getBody();
+      const { word, line, column, filePath, code, workspacePath, language } = body;
+      const lspSig = await lspSignature(language, filePath, code, line, column, workspacePath);
+      if (lspSig.found && lspSig.signatures && lspSig.signatures.length > 0) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, ...lspSig }));
+        return true;
+      }
+      if (isLspReady(language, filePath, workspacePath)) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, found: false, signatures: [] }));
+        return true;
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, found: false, signatures: [] }));   // never a fabricated signature
+      return true;
+    }
+
+    // Code Actions / Quick Fixes (Alt+Enter)
+    if (pathname === '/api/lsp/codeAction') {
+      const body = await getBody();
+      const { language, filePath, code, range, workspacePath, only } = body;
+      const result = await lspCodeAction(language, filePath, code, range, workspacePath, Array.isArray(only) ? only : undefined);
+      res.writeHead(200);
+      res.end(JSON.stringify(result));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/codeActionResolve') {
+      const { language, filePath, workspacePath, raw } = await getBody();
+      res.writeHead(200);
+      res.end(JSON.stringify(await lspCodeActionResolve(language, filePath, workspacePath, raw)));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/triggers') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, triggers: lspTriggerCharacters() }));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/semanticLegend') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, legend: SEMANTIC_LEGEND }));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/semanticTokens') {
+      const { language, filePath, code, workspacePath } = await getBody();
+      res.writeHead(200);
+      res.end(JSON.stringify(await lspSemanticTokens(language, filePath, code, workspacePath)));
+      return true;
+    }
+
+    if (pathname === '/api/lsp/request') {
+      const body = await getBody();
+      const { method, params, language, filePath, timeoutMs } = body;
+      const workspacePath = body.workspacePath || activeWorkspace;
+      try {
+        const result = await lspRequest(method, params, language, filePath, workspacePath, timeoutMs, typeof body.code === 'string' ? body.code : undefined);
+        if (result) allowUris(result);
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, result }));
+      } catch (e: any) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, error: e.message, unsupported: e?.name === 'LspUnsupportedError' }));
+      }
+      return true;
+    }
+
+    // Document Formatting (Ctrl+Alt+L)
+    if (pathname === '/api/lsp/format') {
+      const body = await getBody();
+      const { language, filePath, code, workspacePath, options, range } = body;
+      const result = await lspFormat(language, filePath, code, workspacePath, options, range);
+      res.writeHead(200);
+      res.end(JSON.stringify(result));
+      return true;
+    }
+
+    // Symbol Rename (Shift+F6)
+    if (pathname === '/api/lsp/rename') {
+      const body = await getBody();
+      const { language, filePath, code, line, column, newName, workspacePath } = body;
+      const result = await lspRename(language, filePath, code, line, column, newName, workspacePath);
+      res.writeHead(200);
+      res.end(JSON.stringify(result));
+      return true;
+    }
+
+    // Unresolved References & Quick Fix Diagnostics (/api/lsp/unresolved)
+    if (pathname === '/api/lsp/unresolved') {
+      const body = await getBody();
+      const { language, code, filePath, workspacePath } = body;
+      if (isLspReady(language, filePath, workspacePath)) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, unresolved: [], lspActive: true }));
+        return true;
+      }
+      if (isLspStarting(language, filePath, workspacePath)) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, unresolved: [], pending: true }));
+        return true;
+      }
+      const unresolved = detectUnresolvedSymbols(language, code, filePath, workspacePath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, unresolved }));
+      return true;
+    }
+
+    // Find Usages / References (Alt+F7)
+    if (pathname === '/api/lsp/references') {
+      const body = await getBody();
+      const { word, language, filePath, code, line, column, workspacePath } = body;
+      if (language && filePath && code && typeof line === 'number' && typeof column === 'number') {
+        const lspRef = await lspReferences(language, filePath, code, line, column, workspacePath);
+        if (lspRef.success && lspRef.references.length > 0) {
+          for (const r of lspRef.references) if (r.filePath) allowRead(r.filePath);
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, references: lspRef.references }));
+          return true;
+        }
+      }
+      if (isLspReady(language, filePath, workspacePath)) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, references: [] }));
+        return true;
+      }
+      let references: Array<{ filePath: string; line: number; column: number; lineContent: string; relPath: string }> = [];
+      if (word && workspacePath && !isBroadRoot(workspacePath)) {
+        // async, time-sliced scan with word boundaries
+        const esc = String(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        references = await searchWorkspaceFiles(workspacePath, `(?<![\\w$])${esc}(?![\\w$])`, true, true, undefined, 100);
+        for (const r of references) if (r.filePath) allowRead(r.filePath);
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, references }));
+      return true;
+    }
+
+    // LSP File Diagnostics
+    if (pathname === '/api/lsp/diagnostics') {
+      const filePath = url.searchParams.get('filePath') || '';
+      const diagnostics = getFileDiagnostics(filePath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, diagnostics }));
+      return true;
+    }
+
+    // LSP Servers Health Status
+    if (pathname === '/api/lsp/status') {
+      const wsParam = url.searchParams.get('workspacePath') || '';
+      const workspacePath = wsParam || process.cwd();
+      if (wsParam && !warmedFromStatus.has(wsParam)) {      // two windows polling alternately used to flip activeWorkspace and re-run detection every poll
+        warmedFromStatus.add(wsParam);
+        if (!activeWorkspace) activeWorkspace = wsParam;
+        warmupWorkspace(wsParam);
+      }
+      const servers = getLspServersStatus(workspacePath);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, servers }));
+      return true;
+    }
+
+    // Find in Files (Ctrl+Shift+F)
+    if (pathname === '/api/fs/grep') {
+      const body = await getBody();
+      const { workspacePath, query, isRegex, fileMask } = body;
+      assertTrusted(workspacePath, 'search in');
+      const caseSensitive = body.caseSensitive ?? body.isCaseSensitive ?? false;
+      let aborted = false;                                  // client typed another character: stop scanning
+      res.on('close', () => { if (!res.writableFinished) aborted = true; });
+      const limit = Math.min(5000, Math.max(1, Number(body.limit) || 250));
+      const matches = isBroadRoot(workspacePath || '') ? [] : await searchWorkspaceFiles(workspacePath, query, caseSensitive, isRegex, fileMask, limit, () => aborted);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, matches }));
+      return true;
+    }
+
+    // Replace in Files (Ctrl+Shift+R)
+    if (pathname === '/api/fs/replace-in-files') {
+      const body = await getBody();
+      const { workspacePath, query, replacement = '', isRegex, fileMask, filePaths, dryRun } = body;
+      const caseSensitive = body.caseSensitive ?? body.isCaseSensitive ?? false;
+      assertTrusted(workspacePath, 'replace in');
+      const flags = caseSensitive ? 'gm' : 'gim';
+      let matcher: RegExp;
+      try {
+        matcher = new RegExp(isRegex ? query : String(query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+      } catch (e: any) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: `Invalid regular expression: ${e.message}` }));
+        return true;
+      }
+      if (isRegex && !regexIsSafe(String(query))) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'This regular expression can backtrack catastrophically (nested quantifiers). Simplify it.' }));
+        return true;
+      }
+      const matches = isBroadRoot(workspacePath || '') ? [] : await searchWorkspaceFiles(workspacePath, query, caseSensitive, isRegex, fileMask, 1_000_000);
+      if (dryRun === true) {                       // preview: nothing is written
+        const byFile = new Map<string, { filePath: string; relPath: string; count: number; samples: Array<{ line: number; before: string; after: string }> }>();
+        for (const m of matches) {
+          let f = byFile.get(m.filePath);
+          if (!f) { f = { filePath: m.filePath, relPath: m.relPath, count: 0, samples: [] }; byFile.set(m.filePath, f); }
+          f.count++;
+          if (f.samples.length < 3) {
+            matcher.lastIndex = 0;
+            const after = isRegex ? m.lineContent.replace(matcher, replacement) : m.lineContent.replace(matcher, () => replacement);
+            f.samples.push({ line: m.line, before: m.lineContent, after });
+          }
+        }
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, files: [...byFile.values()].slice(0, 2000), total: matches.length }));
+        return true;
+      }
+      const targets = Array.isArray(filePaths) && filePaths.length
+        ? new Set<string>((filePaths as string[]).filter((f) => insidePath(workspacePath, f)))
+        : new Set<string>(matches.map(m => m.filePath));
+      const changedFiles: string[] = [];
+      const skipped: string[] = [];
+      let totalReplacements = 0;
+      for (const fp of targets) {
+        try {
+          const st = await fs.promises.stat(fp);
+          if (!st.isFile() || st.size > 8 * 1024 * 1024) continue;
+          const tf = await readTextFile(fp);
+          if (!tf) continue;                    // binary / not decodable: never touch it
+          const content = tf.text;
+          matcher.lastIndex = 0;
+          const count = (content.match(matcher) || []).length;
+          if (!count) continue;
+          // literal mode must NOT interpret $1 / $& / $$ in the replacement text
+          const next = isRegex ? content.replace(matcher, replacement) : content.replace(matcher, () => replacement);
+          if (next === content) continue;
+          if ((await fs.promises.stat(fp)).mtimeMs !== st.mtimeMs) { skipped.push(fp); continue; }   // changed meanwhile: never clobber it
+          await snapshotExisting(fp, 'Before replace in files');          // Local History is the undo for a project-wide replace
+          await writeFileSerial(fp, next, { encoding: tf.encoding, bom: tf.bom });
+          changedFiles.push(fp);
+          totalReplacements += count;
+        } catch { skipped.push(fp); }
+      }
+      notifyWatchedFiles(changedFiles.map(p => ({ path: p, type: 2 })));
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, filesModified: changedFiles.length, totalReplacements, changedFiles, skipped }));
+      return true;
