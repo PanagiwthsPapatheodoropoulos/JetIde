@@ -2798,3 +2798,403 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
       res.writeHead(200);
       res.end(JSON.stringify({ success: true, filesModified: changedFiles.length, totalReplacements, changedFiles, skipped }));
       return true;
+    }
+
+    if (pathname === '/api/fs/apply-text-edits') {
+      const { changes } = await getBody();
+      const written: string[] = [];
+      for (const [uri, edits] of Object.entries<any[]>(changes || {})) {
+        let fp = '';
+        try { fp = fileURLToPath(uri); assertWritable(fp); } catch { continue; }
+        if (!fs.existsSync(fp)) continue;
+        const tf = await readTextFile(fp);
+        if (!tf) continue;
+        await writeFileSerial(fp, applyLspTextEdits(tf.text, edits), { encoding: tf.encoding, bom: tf.bom });
+        written.push(fp);
+      }
+      notifyWatchedFiles(written.map((p) => ({ path: p, type: 2 as const })));
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, files: written }));
+      return true;
+    }
+
+    if (pathname === '/api/env/pty') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, available: await ptyAvailable() }));
+      return true;
+    }
+
+    // ---------------- Git stash ----------------
+    if (pathname === '/api/git/stash/list') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || '');
+      if (!gitDir) { res.writeHead(200); res.end(JSON.stringify({ success: true, stashes: [] })); return true; }
+      const r = await runGitResult(['stash', 'list', '--pretty=format:%gd%x1f%s%x1f%ar%x1e'], gitDir);
+      const stashes = r.out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
+        const [ref, message, date] = rec.split('\x1f');
+        return { index: Number((ref.match(/\{(\d+)\}/) || [])[1]), ref, message, date };
+      });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, stashes }));
+      return true;
+    }
+
+    if (/^\/api\/git\/stash\/(push|apply|pop|drop)$/.test(pathname)) {
+      const { repoPath, index, message, includeUntracked } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      const op = pathname.split('/').pop()!;
+      let args: string[];
+      if (op === 'push') {
+        args = ['stash', 'push', ...(includeUntracked ? ['-u'] : []), ...(message ? ['-m', String(message)] : [])];
+      } else {
+        const n = Number(index);
+        if (!Number.isInteger(n) || n < 0) throw new Error('Invalid stash index');
+        args = ['stash', op, `stash@{${n}}`];
+      }
+      const r = await runGitResult(args, gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    // ---------------- Merge conflicts ----------------
+    if (pathname === '/api/git/conflict-file') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || '');
+      const file = url.searchParams.get('file') || '';
+      const abs = gitDir ? path.resolve(gitDir, file) : '';
+      if (!gitDir || !insidePath(gitDir, abs) || !fs.existsSync(abs)) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: false, error: 'File not found (deleted on one side?)' }));
+        return true;
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, content: (await readTextFile(abs))?.text ?? '' }));
+      return true;
+    }
+
+    if (pathname === '/api/git/resolve') {
+      const { repoPath, file, content, side } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      const abs = path.resolve(gitDir, String(file || ''));
+      if (!insidePath(gitDir, abs) || abs === path.resolve(gitDir)) throw new Error('Invalid file');
+      if (side === 'ours' || side === 'theirs') {
+        const c = await runGitResult(['checkout', `--${side}`, '--', file], gitDir);
+        if (!c.ok) { res.writeHead(200); res.end(JSON.stringify({ success: false, output: (c.out + c.err).trim() })); return true; }
+      } else if (typeof content === 'string') {
+        await writeFileSerial(abs, content);
+      } else throw new Error('content or side required');
+      const r = await runGitResult(['add', '-A', '--', file], gitDir);          // marks it resolved
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    // ---------------- File tree cut / copy / paste ----------------
+    if (pathname === '/api/fs/paste') {
+      const { sources, targetDir, mode } = await getBody();
+      if (!Array.isArray(sources) || typeof targetDir !== 'string' || !fs.existsSync(targetDir) ||
+          !fs.statSync(targetDir).isDirectory() || (mode !== 'copy' && mode !== 'cut')) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Invalid paste request' }));
+        return true;
+      }
+      assertTrusted(targetDir, 'paste into');
+      for (const s of sources as string[]) {
+        if (mode === 'cut') assertTrusted(String(s), 'move'); else assertReadable(String(s));
+      }
+      const results: Array<{ from: string; to: string }> = [];
+      const skipped: string[] = [];
+      const updatedFiles: string[] = [];
+      for (const src of sources as string[]) {
+        if (!src || !fs.existsSync(src) || isBroadRoot(src)) { skipped.push(String(src)); continue; }
+        if (mode === 'cut' && isSameFile(path.dirname(path.resolve(src)), targetDir)) continue;   // already there
+        if (insidePath(src, targetDir)) { skipped.push(`${path.basename(src)} (cannot paste a folder into itself)`); continue; }
+        const dest = uniqueDest(targetDir, path.basename(src), fs.statSync(src).isDirectory());
+        if (mode === 'cut') {
+          const up = await moveWithRefactor(src, dest, true);
+          updatedFiles.push(...up);
+        } else {
+          fs.cpSync(src, dest, { recursive: true, errorOnExist: true, force: false });
+        }
+        results.push({ from: src, to: dest });
+      }
+      notifyWatchedFiles([
+        ...results.flatMap((r) =>
+          mode === 'cut'
+            ? [{ path: r.from, type: 3 as const }, { path: r.to, type: 1 as const }]
+            : [{ path: r.to, type: 1 as const }]),
+        ...updatedFiles.map((p) => ({ path: p, type: 2 as const })),
+      ]);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, results, skipped, updatedFiles }));
+      return true;
+    }
+
+    // ---------------- Themes (installable, like extensions) ----------------
+    if (pathname === '/api/themes') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, themes: listThemes() }));
+      return true;
+    }
+    if (pathname === '/api/themes/search') {
+      const results = await searchOpenVsx(url.searchParams.get('q') || '');
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, results }));
+      return true;
+    }
+    if (pathname === '/api/themes/install') {
+      const b = await getBody();
+      let installed;
+      if (typeof b.json === 'string') installed = [installThemeFromJson(b.json, b.name, 'file')];
+      else if (typeof b.url === 'string') installed = [await installThemeFromUrl(b.url)];
+      else if (b.extension?.namespace && b.extension?.name) installed = await installThemeFromOpenVsx(String(b.extension.namespace), String(b.extension.name));
+      else throw new Error('Nothing to install');
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, installed, themes: listThemes() }));
+      return true;
+    }
+    if (pathname === '/api/themes/delete') {
+      const { id } = await getBody();
+      removeTheme(String(id));
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, themes: listThemes() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/cherry-pick') {
+      const { repoPath, hash, action, mainline } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      let args: string[];
+      if (action === 'abort' || action === 'continue') args = ['cherry-pick', `--${action}`];
+      else if (action === 'revert') args = ['revert', '--no-edit', ...(mainline ? ['-m', '1'] : []), assertRef(hash)];
+      else args = ['cherry-pick', ...(mainline ? ['-m', '1'] : []), assertRef(hash)];
+      const r = await runGitResult(args, gitDir, { timeoutMs: 120_000 });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/fetch') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || defaultDesktopDir);
+      if (!gitDir) { res.writeHead(200); res.end(JSON.stringify({ success: false, output: 'Not a git repository' })); return true; }
+      const remote = url.searchParams.get('remote');
+      const r = await runGitResult(remote ? ['fetch', '--prune', assertRemote(remote)] : ['fetch', '--all', '--prune'], gitDir,
+        { timeoutMs: 120_000, background: url.searchParams.get('background') === '1' });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/rebase') {
+      const { repoPath, onto, action } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      // --autostash: a dirty working tree no longer makes the rebase fail (IntelliJ does the same)
+      const args = action === 'abort' || action === 'continue' || action === 'skip' ? ['rebase', `--${action}`] : ['rebase', '--autostash', assertRef(onto)];
+      const r = await runGitResult(args, gitDir, { timeoutMs: 120_000 });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    // ---------------- Interactive rebase ----------------
+    if (pathname === '/api/git/rebase-todo') {
+      const done = (payload: object) => { res.writeHead(200); res.end(JSON.stringify(payload)); return true; };
+      const gitDir = findGitRoot(url.searchParams.get('path') || '');
+      if (!gitDir) return done({ success: false, output: 'Not a git repository' });
+      const onto = assertRef(url.searchParams.get('onto'));
+      if (!(await runGitResult(['merge-base', '--is-ancestor', onto, 'HEAD'], gitDir)).ok) return done({ success: false, output: `'${onto}' is not an ancestor of HEAD` });
+      const fmt = '--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1e';
+      const [logR, mergesR, upR] = await Promise.all([
+        runGitResult(['log', '--reverse', '--no-merges', '--topo-order', `${onto}..HEAD`, fmt, '--'], gitDir),
+        runGitResult(['rev-list', '--count', '--merges', `${onto}..HEAD`], gitDir),
+        runGitResult(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], gitDir),
+      ]);
+      const upstream = upR.ok ? upR.out.trim() : '';
+      const unpushed = new Set(upstream ? (await runGitResult(['rev-list', `${upstream}..HEAD`], gitDir)).out.split(/\r?\n/).filter(Boolean) : []);
+      const commits = logR.out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
+        const [hash, shortHash, author, date, message] = rec.split('\x1f');
+        return { hash, shortHash, author, date, message, pushed: !!upstream && !unpushed.has(hash) };
+      });
+      if (!commits.length) return done({ success: false, output: 'There are no commits to rebase' });
+      if (commits.length > 300) return done({ success: false, output: `${commits.length} commits is too many for the interactive editor. Choose a closer base commit.` });
+      return done({ success: true, commits, merges: Number(mergesR.out.trim()) || 0, upstream });
+    }
+
+    if (pathname === '/api/git/rebase-interactive') {
+      const { repoPath, onto, todo } = await getBody();
+      const fail = (output: string) => { res.writeHead(200); res.end(JSON.stringify({ success: false, output })); return true; };
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      assertRef(onto);
+      const ACTIONS = new Set(['pick', 'reword', 'squash', 'fixup', 'drop']);
+      if (!Array.isArray(todo) || !todo.length || todo.length > 500) return fail('Nothing to rebase');
+      for (const t of todo) if (!t || !ACTIONS.has(t.action) || !/^[0-9a-f]{40,64}$/i.test(String(t.hash))) return fail('Invalid rebase plan');
+      // the plan must hold exactly the commits git would replay: a missing line would silently DROP a commit
+      const current = (await runGitResult(['rev-list', '--reverse', '--no-merges', '--topo-order', `${onto}..HEAD`], gitDir)).out.split(/\r?\n/).filter(Boolean);
+      const planned = new Set<string>(todo.map((t: any) => String(t.hash).toLowerCase()));
+      if (current.length !== todo.length || planned.size !== todo.length || !current.every((h) => planned.has(h.toLowerCase()))) {
+        return fail('The commit list changed since the dialog was opened. Reopen it.');
+      }
+      const planDir = path.join(findGitDir(gitDir) || path.join(gitDir, '.git'), 'jetide-rebase');
+      fs.rmSync(planDir, { recursive: true, force: true });
+      fs.mkdirSync(planDir, { recursive: true });
+      const q = (p: string) => `'${p.replace(/\\/g, '/').replace(/'/g, `'\\''`)}'`;
+      const melds = (a: string) => a === 'squash' || a === 'fixup';
+      const lines: string[] = [];
+      todo.forEach((t: any, i: number) => {
+        lines.push(`${t.action === 'reword' ? 'pick' : t.action} ${t.hash}`);
+        if (t.action === 'drop') return;
+        let n = i + 1;
+        while (todo[n]?.action === 'drop') n++;
+        if (todo[n] && melds(todo[n].action)) return;                       // the group continues
+        let h = i;
+        while (h > 0 && (melds(todo[h].action) || todo[h].action === 'drop')) h--;
+        const msg = typeof todo[h].message === 'string' ? todo[h].message.trim() : '';
+        if (!msg) return;                                                   // group message = head + squashed messages (git default)
+        const f = path.join(planDir, `msg${i}.txt`);
+        fs.writeFileSync(f, msg + '\n', 'utf8');
+        lines.push(`exec git commit --amend --no-verify -q -F ${q(f)}`);
+      });
+      const planFile = path.join(planDir, 'todo.txt');
+      fs.writeFileSync(planFile, lines.join('\n') + '\n', 'utf8');
+
+      // git runs `cp "$JETIDE_REBASE_TODO" "<its todo file>"` through its own sh: no helper script, same on every OS
+      const r = await runGitResult(['rebase', '-i', '--autostash', onto], gitDir, {
+        timeoutMs: 120_000,
+        env: { GIT_SEQUENCE_EDITOR: 'cp "$JETIDE_REBASE_TODO"', JETIDE_REBASE_TODO: planFile.replace(/\\/g, '/') },
+      });
+      if (r.ok) fs.rmSync(planDir, { recursive: true, force: true });
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/tag') {
+      const { repoPath, name, ref, message } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      assertRef(name);
+      const args = ['tag', ...(message ? ['-a', name, '-m', String(message)] : [name]), ...(ref ? [assertRef(ref)] : [])];
+      const r = await runGitResult(args, gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/reset') {
+      const { repoPath, mode, to } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      if (!['soft', 'mixed', 'hard', 'keep'].includes(mode)) throw new Error('Invalid reset mode');
+      const r = await runGitResult(['reset', `--${mode}`, assertRef(to || 'HEAD')], gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/remotes') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || '');
+      const map = new Map<string, { name: string; fetchUrl: string; pushUrl: string }>();
+      if (gitDir) {
+        const r = await runGitResult(['remote', '-v'], gitDir);
+        for (const l of r.out.split(/\r?\n/)) {
+          const m = l.match(/^(\S+)\s+(.+?)\s+\((fetch|push)\)$/);
+          if (!m) continue;
+          const e = map.get(m[1]) ?? { name: m[1], fetchUrl: '', pushUrl: '' };
+          if (m[3] === 'fetch') e.fetchUrl = m[2]; else e.pushUrl = m[2];
+          map.set(m[1], e);
+        }
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, remotes: [...map.values()] }));
+      return true;
+    }
+
+    if (pathname === '/api/git/remote') {
+      const { repoPath, action, name, url: remoteUrl, newName } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      let args: string[];
+      if (action === 'add') args = ['remote', 'add', assertRemote(name), assertRepoUrl(remoteUrl)];
+      else if (action === 'set-url') args = ['remote', 'set-url', assertRemote(name), assertRepoUrl(remoteUrl)];
+      else if (action === 'remove') args = ['remote', 'remove', assertRemote(name)];
+      else if (action === 'rename') args = ['remote', 'rename', assertRemote(name), assertRemote(newName)];
+      else throw new Error('Unknown remote action');
+      const r = await runGitResult(args, gitDir);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/patch') {
+      const gitDir = findGitRoot(url.searchParams.get('path') || '');
+      if (!gitDir) { res.writeHead(200); res.end(JSON.stringify({ success: false, output: 'Not a git repository' })); return true; }
+      const files = url.searchParams.getAll('file');
+      const tail = files.length ? ['--', ...files] : [];
+      let r = await runGitResult(['diff', 'HEAD', '--binary', '--no-color', ...tail], gitDir, { timeoutMs: 60_000 });
+      if (!r.ok) r = await runGitResult(['diff', '--cached', '--binary', '--no-color', ...tail], gitDir, { timeoutMs: 60_000 });   // repository without commits
+      res.writeHead(200);
+      // `git diff HEAD` never lists untracked files: append each one as a "new file" diff (--no-index leaves the real index untouched)
+      const untracked = (await runGitResult(['ls-files', '--others', '--exclude-standard', '-z', ...tail], gitDir)).out
+        .split('\0').filter((f) => f && !/(^|\/)\.jetide\//.test(f)).slice(0, 300);
+      const chunks = await mapLimit(untracked, 8, async (f) =>
+        (await runGitResult(['diff', '--no-index', '--binary', '--no-color', '--', '/dev/null', f], gitDir)).out);   // exit 1 = "differs": the diff is still on stdout
+      let patch = r.out;
+      for (const c of chunks) if (c) patch += (patch && !patch.endsWith('\n') ? '\n' : '') + c;
+      res.end(JSON.stringify({ success: r.ok || chunks.some(Boolean), patch, output: r.err.trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/git/apply-patch') {
+      const { repoPath, patch } = await getBody();
+      const gitDir = findGitRoot(repoPath || '') || repoPath;
+      if (typeof patch !== 'string' || !patch.trim()) { res.writeHead(400); res.end(JSON.stringify({ success: false, output: 'Empty patch' })); return true; }
+      const r = await runGitWithInput(['apply', '--whitespace=nowarn'], gitDir, patch.endsWith('\n') ? patch : patch + '\n');
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
+    if (pathname === '/api/env/open-url') {
+      const { url: target } = await getBody();
+      if (typeof target !== 'string' || target.length > 2000 || !/^https?:\/\//i.test(target)) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Only http(s) links can be opened' }));
+        return true;
+      }
+      openExternal(target);
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true }));
+      return true;
+    }
+
+    if (pathname === '/api/git/clone') {
+      const { url: repoUrl, parentDir, name } = await getBody();
+      if (typeof repoUrl !== 'string' || repoUrl.startsWith('-') || !/^(https?:\/\/|ssh:\/\/|git@|file:\/\/)/.test(repoUrl)) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Unsupported repository URL' }));
+        return true;
+      }
+      const folder = String(name || repoUrl.split('/').pop() || 'repo').replace(/\.git$/, '').replace(/[<>:"|?*\\/]/g, '_').trim();
+      if (!folder || /^\.+$/.test(folder)) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Invalid folder name' }));
+        return true;
+      }
+      const parent = path.resolve(String(parentDir || os.homedir()));
+      const dest = path.join(parent, folder);
+      if (!insidePath(parent, dest)) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Invalid clone target' }));
+        return true;
+      }
+      // outside your home folder a clone may only land in a folder you already opened / granted
+      if (!insidePath(os.homedir(), dest)) assertTrusted(dest, 'clone into');
+      if (fs.existsSync(dest) && fs.readdirSync(dest).length > 0) {
+        res.writeHead(409);
+        res.end(JSON.stringify({ success: false, error: `'${dest}' already exists and is not empty` }));
+        return true;
+      }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const r = await runGitResult(['clone', '--', repoUrl, dest], path.dirname(dest), { timeoutMs: 10 * 60_000 });
+      res.writeHead(200);
+      if (r.ok) grantedPaths.add(path.resolve(dest));
+      res.end(JSON.stringify({ success: r.ok, path: dest, output: (r.out + r.err).trim() }));
+      return true;
+    }
+
