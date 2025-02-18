@@ -3198,3 +3198,403 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
       return true;
     }
 
+
+
+  } catch (error: any) {
+    logLine('error', `API error on ${pathname}: ${error?.message || error}`, error);
+    if (error?.needCode) {            // "send me the text again" is a handshake, not an error
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: false, needCode: true }));
+      return true;
+    }
+    if ((error?.status || 500) >= 500) console.error('[backendServer] API error on', pathname, ':\n', error?.stack || error);
+    res.writeHead(error?.status || 500);
+    res.end(JSON.stringify({ success: false, error: error?.message ?? String(error), needCode: !!error?.needCode }));
+    return true;
+  }
+
+  return false;
+}
+
+
+function countTypeParams(text: string, name: string): number {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = new RegExp(`\\b(?:class|interface|struct|enum|trait|record|type|typealias|protocol|object)\\s+${esc}\\s*<`).exec(text);
+  if (!m) return 0;
+  let angle = 1, nest = 0, count = 1;
+  for (let i = m.index + m[0].length; i < text.length && i - m.index < 800; i++) {
+    const c = text[i];
+    if (c === '(' || c === '[' || c === '{') nest++;
+    else if (c === ')' || c === ']' || c === '}') nest--;
+    else if (nest === 0) {
+      if (c === '<') angle++;
+      else if (c === '>' && text[i - 1] !== '-' && text[i - 1] !== '=') { if (--angle === 0) return count; }
+      else if (c === ',' && angle === 1) count++;
+    }
+  }
+  return 0;
+}
+
+/** Text of `line` up to `column` without splitting the whole document (this runs on every keystroke). */
+function linePrefixOf(code: string, line: number, column: number): string {
+  let start = 0;
+  for (let i = 1; i < line; i++) {
+    const nl = code.indexOf('\n', start);
+    if (nl < 0) return '';
+    start = nl + 1;
+  }
+  let end = code.indexOf('\n', start);
+  if (end < 0) end = code.length;
+  return code.slice(start, Math.min(end, start + Math.max(0, column - 1))).replace(/\r$/, '');
+}
+
+const insidePath = (parent: string, child: string): boolean => {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+/** rename() fails across drives (EXDEV): fall back to copy + delete. */
+function moveSync(src: string, dest: string): void {
+  try { fs.renameSync(src, dest); }
+  catch (e: any) {
+    if (e?.code !== 'EXDEV') throw e;
+    fs.cpSync(src, dest, { recursive: true, errorOnExist: true, force: false });
+    fs.rmSync(src, { recursive: true, force: true });
+  }
+}
+
+/** "a.txt" -> "a copy.txt" -> "a copy 2.txt" */
+function uniqueDest(dir: string, base: string, isDir: boolean): string {
+  let dest = path.join(dir, base);
+  if (!fs.existsSync(dest)) return dest;
+  const ext = isDir ? '' : path.extname(base);
+  const stem = ext ? base.slice(0, -ext.length) : base;
+  for (let i = 1; i < 1000; i++) {
+    dest = path.join(dir, `${stem} copy${i > 1 ? ` ${i}` : ''}${ext}`);
+    if (!fs.existsSync(dest)) return dest;
+  }
+  throw new Error('Could not find a free name');
+}
+
+function applyLspTextEdits(
+  text: string,
+  edits: Array<{ range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string }>
+): string {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 10 || (c === 13 && text.charCodeAt(i + 1) !== 10)) starts.push(i + 1);
+  }
+  const off = (p: { line: number; character: number }) =>
+    p.line >= starts.length ? text.length : Math.min(text.length, starts[p.line] + p.character);
+  const sorted = edits.map((e) => ({ s: off(e.range.start), e: off(e.range.end), t: e.newText })).sort((a, b) => b.s - a.s);
+  let out = text;
+  for (const x of sorted) out = out.slice(0, x.s) + x.t + out.slice(x.e);
+  return out;
+}
+
+function workspaceOf(p: string): string {
+  const abs = path.resolve(p);
+  for (const w of [...knownWorkspaces, ...grantedPaths]) {
+    if (insidePath(w, abs)) return w;
+  }
+  return path.dirname(abs);
+}
+
+function collectJavaFiles(dir: string): string[] {
+  let res: string[] = [];
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) res.push(...collectJavaFiles(full));
+      else if (e.name.endsWith('.java')) res.push(full);
+    }
+  } catch {}
+  return res;
+}
+
+async function fixJavaPackagesAfterMove(oldPath: string, newPath: string, updatedFiles: string[]): Promise<void> {
+  const isDir = fs.existsSync(newPath) && fs.statSync(newPath).isDirectory();
+  const javaFiles = isDir ? collectJavaFiles(newPath) : (newPath.endsWith('.java') ? [newPath] : []);
+  for (const jf of javaFiles) {
+    const pkg = javaPackageFromSourceRoot(jf) || detectJavaPackageForPath(path.dirname(jf));
+    const cur = await readTextFile(jf);
+    if (!cur) continue;
+    let text = cur.text;
+    const hasPkg = /^\s*package\s+[\w.]+\s*;/m.test(text);
+    if (pkg) {
+      if (hasPkg) {
+        text = text.replace(/^\s*package\s+[\w.]+\s*;/m, `package ${pkg};`);
+      } else {
+        text = `package ${pkg};\n\n` + text;
+      }
+    } else if (hasPkg) {
+      text = text.replace(/^\s*package\s+[\w.]+\s*;\r?\n?/m, '');
+    }
+    if (text !== cur.text) {
+      await writeFileSerial(jf, text, { encoding: cur.encoding, bom: cur.bom });
+      updatedFiles.push(jf);
+    }
+  }
+}
+
+async function moveWithRefactor(oldPath: string, targetNewPath: string, updateImports = true): Promise<string[]> {
+  const edits = updateImports === false ? undefined : await lspWillRenameFiles(oldPath, targetNewPath).catch(() => undefined);
+  const updated: string[] = [];
+  if (edits) {
+    for (const [uri, list] of Object.entries(edits)) {
+      let fp = '';
+      try { fp = fileURLToPath(uri); assertWritable(fp); } catch { continue; }
+      const tf = await readTextFile(fp);
+      if (!tf) continue;
+      await writeFileSerial(fp, applyLspTextEdits(tf.text, list), { encoding: tf.encoding, bom: tf.bom });
+      updated.push(fp);
+    }
+  }
+  moveSync(oldPath, targetNewPath);
+  const mapped = updated.map((f) => {
+    const rel = path.relative(oldPath, f);
+    return !rel.startsWith('..') && !path.isAbsolute(rel) ? path.join(targetNewPath, rel) : f;
+  });
+  await fixJavaPackagesAfterMove(oldPath, targetNewPath, mapped);
+  return mapped;
+}
+
+// Helpers
+async function readDirectoryTree(dirPath: string, maxDepth: number, currentDepth = 0, expand?: Set<string>): Promise<FileNode[]> {
+  if (currentDepth > maxDepth && !expand?.has(dirPath)) return [];
+  let entries: fs.Dirent[];
+  try { entries = await fs.promises.readdir(dirPath, { withFileTypes: true }); } catch { return []; }
+
+  const filtered = entries.filter((e) => !ALWAYS_HIDDEN.has(e.name) && !e.name.endsWith('.pyc') && !e.name.endsWith('.pyo'));
+  const nodes = await mapLimit(
+    filtered,
+    32,
+    async (entry): Promise<FileNode> => {
+      const fullPath = path.join(dirPath, entry.name);
+      let isDir = entry.isDirectory();
+      if (!isDir && entry.isSymbolicLink()) { try { isDir = (await fs.promises.stat(fullPath)).isDirectory(); } catch {} }
+      const node: FileNode = {
+        id: fullPath, name: entry.name, path: fullPath, isDir,
+        extension: isDir ? undefined : path.extname(entry.name).toLowerCase(),
+      };
+      if (isDir && ((currentDepth < maxDepth && !HEAVY_DIRS.has(entry.name)) || expand?.has(fullPath))) {
+        node.children = await readDirectoryTree(fullPath, maxDepth, currentDepth + 1, expand);
+      }
+      if (!isDir && entry.name.endsWith('.java')) node.javaKind = await javaKindOf(fullPath);
+      return node;
+    }
+  );
+
+  return nodes.sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name)));
+}
+
+function findGitRoot(startPath: string): string | null {
+  let cur = startPath;
+  while (cur && cur !== path.dirname(cur)) {
+    if (fs.existsSync(path.join(cur, '.git'))) {
+      return cur;
+    }
+    cur = path.dirname(cur);
+  }
+  return null;
+}
+
+/** The real .git directory (a file in worktrees / submodules), without spawning git. */
+function realGitDir(root: string): string {
+  const g = path.join(root, '.git');
+  try {
+    if (fs.statSync(g).isDirectory()) return g;
+    const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(g, 'utf8'));
+    return m ? path.resolve(root, m[1].trim()) : '';
+  } catch { return ''; }
+}
+function findGitDir(root: string): string { return realGitDir(root); }
+
+function parseCommandLine(cmd: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let quoteChar = '';
+
+  for (let i = 0; i < cmd.length; i++) {
+    const char = cmd[i];
+    if ((char === '"' || char === "'") && (!inQuotes || quoteChar === char)) {
+      inQuotes = !inQuotes;
+      quoteChar = inQuotes ? char : '';
+    } else if (/\s/.test(char) && !inQuotes) {
+      if (current.length > 0) {
+        args.push(current);
+        current = '';
+      }
+    } else {
+      current += char;
+    }
+  }
+  if (current.length > 0) {
+    args.push(current);
+  }
+  return args;
+}
+
+// GIT_EDITOR=true accepts the default message instead of opening an editor nobody can see
+const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_MESSAGES: 'C', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' };
+
+interface GitResult { ok: boolean; out: string; err: string; code: number }
+
+/** Like runGitResult, but feeds `input` to stdin (git apply, ...). */
+function runGitWithInput(args: string[], cwd: string, input: string, timeoutMs = 60_000): Promise<GitResult> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      userSettings.gitPath || 'git',
+      ['-c', 'core.quotePath=false', ...args],
+      { cwd, maxBuffer: 64 * 1024 * 1024, env: GIT_ENV, timeout: timeoutMs, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (!err) refreshDiskDocs();
+        resolve({ ok: !err, out: String(stdout), err: String(stderr), code: err ? (typeof (err as any).code === 'number' ? (err as any).code : 1) : 0 });
+      }
+    );
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input);
+  });
+}
+
+const NETWORK_CMDS = new Set(['pull', 'push', 'fetch', 'clone', 'ls-remote']);
+const PROGRESS_LINE = /^(?:remote:\s*)?([A-Za-z][A-Za-z ]*?):\s+(\d{1,3})%/;
+const MAX_ERR = 256 * 1024;
+
+const GIT_HINTS: Array<[RegExp, string]> = [
+  [/Authentication failed|could not read (Username|Password)|Invalid username or password|HTTP Basic: Access denied|Support for password authentication was removed/i, 'Check your credentials. Hosts like GitHub need a personal access token instead of your account password.'],
+  [/Permission denied \(publickey/i, 'The SSH key was not accepted. Add your public key to the host, or switch the remote to HTTPS (Git > Manage Remotes).'],
+  [/Host key verification failed/i, 'Trust the host once from a terminal (ssh -T git@<host>), then retry.'],
+  [/non-fast-forward|Updates were rejected because|failed to push some refs|fetch first/i, 'The remote has newer commits. Pull first (Ctrl+T), or use Force push only if you really intend to overwrite them.'],
+  [/refusing to merge unrelated histories/i, 'The two branches share no history. Merge with --allow-unrelated-histories from a terminal if that is intended.'],
+  [/would be overwritten by (merge|checkout)|Please commit your changes or stash them/i, 'Commit, stash or roll back your local changes first.'],
+  [/CONFLICT|Automatic merge failed|fix conflicts/i, 'Resolve the conflicts in the Commit window, then commit.'],
+  [/index\.lock/i, 'Another git process is running or crashed. If none is running, delete .git/index.lock.'],
+  [/Could not resolve host|unable to access|Failed to connect|Connection timed out|Connection refused|Network is unreachable/i, 'Network problem: check your connection or proxy settings.'],
+  [/no upstream branch|has no upstream/i, 'This branch has no remote branch yet. Use Push and choose the target branch once.'],
+  [/Please tell me who you are|unable to auto-detect email address|empty ident name/i, 'Set your identity: git config --global user.name "Your Name" and user.email "you@example.com".'],
+  [/hook (declined|failed)|pre-(commit|push) hook/i, 'A git hook rejected this. Fix what it reports, or untick "Run Git hooks" in the Push dialog.'],
+  [/not a git repository/i, 'This folder is not a git repository (use "Enable VCS" in the toolbar).'],
+  [/detached HEAD/i, 'You are on a detached HEAD: create a branch before committing, or the commits can get lost.'],
+];
+function gitHint(text: string): string | undefined {
+  for (const [re, hint] of GIT_HINTS) if (re.test(text)) return hint;
+  return undefined;
+}
+const withHint = (err: string): string => {
+  const h = gitHint(err);
+  return h ? `${err.trimEnd()}\nHint: ${h}\n` : err;
+};
+
+/** Network commands may ask for credentials: git/ssh call the askpass helper, which asks the open IDE window. Background fetches never prompt. */
+function gitEnvFor(op: string, interactive: boolean): NodeJS.ProcessEnv {
+  if (!interactive) return GIT_ENV;
+  try {
+    const f = askpassFiles();
+    return {
+      ...GIT_ENV,
+      GIT_ASKPASS: f.sh, SSH_ASKPASS: f.sh, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: process.env.DISPLAY || ':0',
+      JETIDE_ASKPASS_NODE: f.node, JETIDE_ASKPASS_MAIN: f.main, JETIDE_ASKPASS_SECRET: ASKPASS_SECRET,
+      JETIDE_ASKPASS_PORT: String(backendPort || Number(process.env.JETIDE_PORT) || 5174), JETIDE_OP: op,
+    };
+  } catch { return GIT_ENV; }
+}
+
+/** pull / push / fetch / clone: streams stderr so `--progress` output becomes live progress; cancellable by operation id. */
+function runGitStreaming(args: string[], cwd: string, opts: { timeoutMs?: number; background?: boolean }): Promise<GitResult> {
+  return new Promise((resolve) => {
+    const op = opStore.getStore()?.op || '';
+    const full = args[0] !== 'ls-remote' && !args.includes('--progress') ? [args[0], '--progress', ...args.slice(1)] : args;
+    let child: ChildProcess;
+    try {
+      child = spawn(userSettings.gitPath || 'git', ['-c', 'core.quotePath=false', ...full], {
+        cwd,
+        env: gitEnvFor(op, !opts.background),
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e: any) { resolve({ ok: false, out: '', err: withHint(String(e.message)), code: 1 }); return; }
+    const entry = { child, cancelled: false };
+    if (op) activeGitOps.set(op, entry);
+    let out = '', err = '', tail = '', timedOut = false, lastSent = 0, done = false;
+    const clip = (s: string) => (s.length > MAX_ERR ? s.slice(-MAX_ERR) : s);
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (d: string) => { out = clip(out + d); });
+    const onLine = (line: string) => {
+      const m = PROGRESS_LINE.exec(line.trim());
+      if (m) {
+        const now = Date.now();
+        if (op && now - lastSent > 150) { lastSent = now; broadcastDiag({ type: 'git-progress', op, label: m[1].trim(), percent: Number(m[2]) }); }
+        return;                                           // progress is not an error message
+      }
+      if (line.trim()) err = clip(err + line + '\n');
+    };
+    child.stderr?.on('data', (d: string) => {
+      tail += d;
+      const parts = tail.split(/[\r\n]+/);
+      tail = parts.pop() || '';
+      parts.forEach(onLine);
+    });
+    const timer = setTimeout(() => { timedOut = true; killProcessTree(child.pid); }, opts.timeoutMs ?? 10 * 60_000);
+    const finish = (code: number | null, spawnErr?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (tail) onLine(tail);
+      if (op) activeGitOps.delete(op);
+      if (spawnErr) err += spawnErr.message + '\n';
+      if (entry.cancelled) err += 'Cancelled by user\n';
+      else if (timedOut) err += 'git timed out\n';
+      const ok = code === 0 && !spawnErr && !entry.cancelled && !timedOut;
+      if (ok) refreshDiskDocs();
+      resolve({ ok, out, err: ok ? err : withHint(err), code: code ?? 1 });
+    };
+    child.on('error', (e) => finish(null, e));
+    child.on('close', (code) => finish(code));
+  });
+}
+
+function runGitResult(args: string[], cwd: string, opts: { timeoutMs?: number; background?: boolean; env?: NodeJS.ProcessEnv } = {}): Promise<GitResult> {
+  const cleanArgs = args.filter((a) => a !== undefined && a !== null && a !== '');
+  if (NETWORK_CMDS.has(cleanArgs[0] || '')) {
+    return runGitStreaming(cleanArgs, cwd, { ...opts, timeoutMs: Math.max(opts.timeoutMs ?? 0, 10 * 60_000) });
+  }
+  return new Promise((resolve) => {
+    execFile(
+      userSettings.gitPath || 'git',
+      ['-c', 'core.quotePath=false', ...cleanArgs],
+      { cwd, maxBuffer: 64 * 1024 * 1024, env: opts.env ? { ...GIT_ENV, ...opts.env } : GIT_ENV, timeout: opts.timeoutMs ?? 30_000, windowsHide: true },
+      (err, stdout, stderr) => {
+        const code = err ? (typeof (err as any).code === 'number' ? (err as any).code : 1) : 0;
+        if (/^(pull|checkout|merge|reset|rebase|stash|cherry-pick|revert)$/.test(cleanArgs[0] || '')) refreshDiskDocs();   // a CONFLICTED merge / rebase also rewrites files
+        resolve({ ok: !err, out: String(stdout), err: err ? withHint(String(stderr)) : String(stderr), code });
+      }
+    );
+  });
+}
+
+/** Legacy string API kept for the read-only callers. */
+function runGit(args: string[], cwd: string): Promise<string> {
+  return runGitResult(args, cwd).then((r) => (r.ok ? r.out : r.err || r.out));
+}
+
+// Safe wrapper that parses command string into argument vector
+function execGit(cmd: string, cwd: string): Promise<string> {
+  return runGit(parseCommandLine(cmd.trim()), cwd);
+}
+
+export interface GitBlameLine {
+  line: number;
+  hash: string;
+  shortHash: string;
+  author: string;
+  authorMail: string;
+  authorTime: number;
+  relativeTime: string;
+  dateStr: string;
+  summary: string;
