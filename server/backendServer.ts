@@ -3598,3 +3598,403 @@ export interface GitBlameLine {
   relativeTime: string;
   dateStr: string;
   summary: string;
+}
+
+const blameCache = new BoundedMap<string, { mtimeMs: number; head: string; lines: GitBlameLine[]; content: string }>(200);
+const userNameCache = new BoundedMap<string, string>(50);
+
+function formatRelativeTime(epochSeconds: number): string {
+  if (!epochSeconds) return '';
+  const now = Math.floor(Date.now() / 1000);
+  const diffSec = Math.max(0, now - epochSeconds);
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}h ago`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay === 1) return 'yesterday';
+  if (diffDay < 30) return `${diffDay}d ago`;
+  const diffMonth = Math.floor(diffDay / 30);
+  if (diffMonth < 12) return `${diffMonth}mo ago`;
+  const diffYear = Math.floor(diffDay / 365);
+  return `${diffYear}y ago`;
+}
+
+export function parseGitBlamePorcelain(raw: string): GitBlameLine[] {
+  const lines: GitBlameLine[] = [];
+  const rawLines = raw.split(/\r?\n/);
+  let i = 0;
+  const commitMeta = new Map<string, { author: string; authorMail: string; authorTime: number; summary: string }>();
+
+  while (i < rawLines.length) {
+    const headerLine = rawLines[i];
+    if (!headerLine.trim()) {
+      i++;
+      continue;
+    }
+
+    const headerMatch = headerLine.match(/^([0-9a-fA-F]{40,64})\s+(\d+)\s+(\d+)/);
+    if (!headerMatch) {
+      i++;
+      continue;
+    }
+
+    const hash = headerMatch[1];
+    const finalLine = parseInt(headerMatch[3], 10);
+    let author = 'Unknown';
+    let authorMail = '';
+    let authorTime = 0;
+    let summary = '';
+
+    i++;
+    while (i < rawLines.length && !rawLines[i].startsWith('\t')) {
+      const line = rawLines[i];
+      if (line.startsWith('author ')) {
+        author = line.substring(7).trim();
+      } else if (line.startsWith('author-mail ')) {
+        authorMail = line.substring(12).replace(/[<>]/g, '').trim();
+      } else if (line.startsWith('author-time ')) {
+        authorTime = parseInt(line.substring(12).trim(), 10) || 0;
+      } else if (line.startsWith('summary ')) {
+        summary = line.substring(8).trim();
+      }
+      i++;
+    }
+
+    if (i < rawLines.length && rawLines[i].startsWith('\t')) {
+      i++;
+    }
+
+    if (/^0+$/.test(hash)) {
+      author = 'Uncommitted changes';
+      summary = 'Not committed';
+      authorTime = 0;
+    } else if (author === 'Unknown' && commitMeta.has(hash)) {
+      const cached = commitMeta.get(hash)!;
+      author = cached.author;
+      authorMail = cached.authorMail;
+      authorTime = cached.authorTime;
+      summary = cached.summary;
+    } else {
+      commitMeta.set(hash, { author, authorMail, authorTime, summary });
+    }
+
+    lines.push({
+      line: finalLine,
+      hash,
+      shortHash: hash.substring(0, 7),
+      author,
+      authorMail,
+      authorTime,
+      relativeTime: formatRelativeTime(authorTime),
+      dateStr: authorTime ? new Date(authorTime * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '',
+      summary,
+    });
+  }
+
+  return lines;
+}
+
+function isSameFile(p1: string, p2: string): boolean {
+  if (!p1 || !p2) return false;
+  try {
+    const n1 = path.resolve(p1).replace(/\\/g, '/').toLowerCase();
+    const n2 = path.resolve(p2).replace(/\\/g, '/').toLowerCase();
+    return n1 === n2;
+  } catch {
+    return false;
+  }
+}
+
+/** Blanks out comments and string literals (same length, newlines kept) so regex scanners only see code. */
+function maskNonCode(code: string, language: string): string {
+  const py = language === 'python';
+  const blank = (s: string) => s.replace(/[^\n]/g, ' ');
+  let out = '';
+  let i = 0;
+  while (i < code.length) {
+    const c = code[i];
+    const n = code[i + 1];
+    let end = -1;
+    if (!py && c === '/' && n === '/') {
+      end = code.indexOf('\n', i); if (end < 0) end = code.length;
+    } else if (!py && c === '/' && n === '*') {
+      end = code.indexOf('*/', i + 2); end = end < 0 ? code.length : end + 2;
+    } else if (py && c === '#') {
+      end = code.indexOf('\n', i); if (end < 0) end = code.length;
+    } else if ((py || language === 'java') && (code.startsWith('"""', i) || (py && code.startsWith("'''", i)))) {
+      const q = code.substr(i, 3);
+      end = code.indexOf(q, i + 3); end = end < 0 ? code.length : end + 3;
+    } else if (c === '"' || c === "'" || (c === '`' && language !== 'java' && !py)) {
+      let j = i + 1;
+      while (j < code.length && code[j] !== c && (code[j] !== '\n' || c === '`')) { if (code[j] === '\\') j++; j++; }
+      end = Math.min(code.length, j + 1);
+    }
+    if (end < 0) { out += c; i++; } else { out += blank(code.slice(i, end)); i = end; }
+  }
+  return out;
+}
+
+function detectUnresolvedSymbols(
+  language: string,
+  code: string,
+  filePath: string,
+  workspacePath: string
+): Array<{
+  symbol: string;
+  line: number;
+  startColumn: number;
+  endColumn: number;
+  candidates: Array<{ label: string; importStatement: string }>;
+}> {
+  if (!code || !language) return [];
+  const results: Array<{
+    symbol: string;
+    line: number;
+    startColumn: number;
+    endColumn: number;
+    candidates: Array<{ label: string; importStatement: string }>;
+  }> = [];
+
+  const lines = maskNonCode(code, language).split('\n');
+
+  // JAVA
+  if (language === 'java') {
+    const importedSimpleNames = new Set<string>();
+    const wildcardPackages = new Set<string>();
+
+    for (const l of lines) {
+      const impMatch = l.match(/^\s*import\s+(?:static\s+)?([^;]+);/);
+      if (impMatch) {
+        const full = impMatch[1].trim();
+        if (full.endsWith('.*')) {
+          wildcardPackages.add(full.slice(0, -2));
+        } else {
+          const parts = full.split('.');
+          importedSimpleNames.add(parts[parts.length - 1]);
+        }
+      }
+    }
+
+    const inScopeLocal = new Set<string>();
+    for (const l of lines) {
+      const declMatch = l.match(/\b(?:class|interface|enum|record|@interface)\s+([A-Za-z0-9_]+)/);
+      if (declMatch) inScopeLocal.add(declMatch[1]);
+    }
+
+    const javaLangDefaults = { has: (n: string) => isJdkLangClass(n) };   // the call sites keep using .has()
+
+    const javaKeywords = new Set([
+      'public', 'private', 'protected', 'static', 'final', 'abstract', 'void', 'int',
+      'long', 'double', 'float', 'boolean', 'byte', 'short', 'char', 'return', 'new',
+      'this', 'super', 'class', 'interface', 'enum', 'record', 'extends', 'implements',
+      'throws', 'throw', 'try', 'catch', 'finally', 'if', 'else', 'while', 'for',
+      'switch', 'case', 'default', 'break', 'continue', 'instanceof', 'null', 'true',
+      'false', 'var', 'const', 'goto', 'native', 'synchronized', 'transient', 'volatile'
+    ]);
+
+    const jdkCandidates = (n: string) =>
+      jdkImportCandidates(n).map((fqn) => ({ label: fqn, importStatement: `import ${fqn};` }));
+    const fqnOfStmt = (s: string) => /^import\s+(?:static\s+)?([\w.]+);/.exec(s)?.[1] ?? '';
+    const pkgOfStmt = (s: string) => fqnOfStmt(s).replace(/\.[^.]+$/, '');
+
+    let currentPackage = '';
+    const pkgMatch = code.match(/^\s*package\s+([^;]+);/m);
+    if (pkgMatch) {
+      currentPackage = pkgMatch[1].trim();
+    }
+
+    const effectiveRoot = findProjectRoot(filePath, workspacePath, 'java');
+    const wsSymbols = effectiveRoot ? indexWorkspaceAllSymbols(effectiveRoot) : (workspacePath ? indexWorkspaceAllSymbols(workspacePath) : new Map());
+
+    for (let i = 0; i < lines.length; i++) {
+      const lineStr = lines[i];
+      if (lineStr.trim().startsWith('//') || lineStr.trim().startsWith('*') || lineStr.trim().startsWith('import ') || lineStr.trim().startsWith('package ')) {
+        continue;
+      }
+
+      // Annotations
+      const annRegex = /@([A-Za-z0-9_]+)\b/g;
+      let m: RegExpExecArray | null;
+      while ((m = annRegex.exec(lineStr)) !== null) {
+        const name = m[1];
+        if (importedSimpleNames.has(name) || inScopeLocal.has(name) || javaLangDefaults.has(name)) continue;
+
+        const learned = importCandidates(workspacePath, 'java', name);
+        if (learned.some((s) => wildcardPackages.has(pkgOfStmt(s)))) continue;
+        const candidates = [...jdkCandidates(name), ...learned.map((s) => ({ label: fqnOfStmt(s) || name, importStatement: s }))];
+        const isCoveredByWildcard = candidates.some(c => {
+          const match = c.importStatement.match(/import\s+(?:static\s+)?(.+)\.[^.]+;/);
+          return match && wildcardPackages.has(match[1]);
+        });
+        if (isCoveredByWildcard) continue;
+
+        const wsSym = wsSymbols.get(name) || wsSymbols.get(`@${name}`);
+        if (wsSym && wsSym.language === 'java' && wsSym.importStatement) {
+          const wsMatch = wsSym.importStatement.match(/import\s+(?:static\s+)?(.+)\.[^.]+;/);
+          if (wsMatch && (wildcardPackages.has(wsMatch[1]) || (currentPackage && wsMatch[1] === currentPackage))) {
+            continue;
+          }
+          if (!candidates.some((c: any) => c.importStatement === wsSym.importStatement)) {
+            candidates.push({ label: wsSym.name, importStatement: wsSym.importStatement });
+          }
+        }
+        if (candidates.length > 0) {
+          results.push({
+            symbol: `@${name}`,
+            line: i + 1,
+            startColumn: m.index + 1,
+            endColumn: m.index + 1 + m[0].length,
+            candidates,
+          });
+        }
+      }
+
+      // Types & Classes
+      const idRegex = /\b([A-Z][a-zA-Z0-9_]*)\b/g;
+      while ((m = idRegex.exec(lineStr)) !== null) {
+        if (m.index > 0 && (lineStr[m.index - 1] === '@' || lineStr[m.index - 1] === '.')) continue;
+        const name = m[1];
+        if (importedSimpleNames.has(name) || inScopeLocal.has(name) || javaLangDefaults.has(name) || javaKeywords.has(name)) continue;
+
+        // how THIS project already imports the name (Spring / Lombok / JPA ... are learned from its own sources)
+        const seen = importCandidates(workspacePath, 'java', name);
+        if (seen.some((s) => wildcardPackages.has(pkgOfStmt(s)))) continue;
+        if (currentPackage && seen.some((s) => pkgOfStmt(s) === currentPackage)) continue;   // same package: no import needed
+
+        const candidates = jdkCandidates(name);
+        for (const s of seen) {
+          if (!candidates.some((c) => c.importStatement === s)) candidates.push({ label: fqnOfStmt(s) || name, importStatement: s });
+        }
+        const isCoveredByWildcard = candidates.some(c => {
+          const match = c.importStatement.match(/import\s+(?:static\s+)?(.+)\.[^.]+;/);
+          return match && wildcardPackages.has(match[1]);
+        });
+        if (isCoveredByWildcard) continue;
+
+        const wsSym = wsSymbols.get(name);
+        if (wsSym && wsSym.language === 'java' && wsSym.importStatement) {
+          if (isSameFile(wsSym.filePath, filePath)) {
+            continue;
+          }
+          const wsMatch = wsSym.importStatement.match(/import\s+(?:static\s+)?(.+)\.[^.]+;/);
+          if (wsMatch && (wildcardPackages.has(wsMatch[1]) || (currentPackage && wsMatch[1] === currentPackage))) {
+            continue;
+          }
+          if (!candidates.some((c: any) => c.importStatement === wsSym.importStatement)) {
+            candidates.push({ label: wsSym.name, importStatement: wsSym.importStatement });
+          }
+        }
+        if (candidates.length > 0) {
+          results.push({
+            symbol: name,
+            line: i + 1,
+            startColumn: m.index + 1,
+            endColumn: m.index + 1 + m[0].length,
+            candidates,
+          });
+        }
+      }
+    }
+  }
+
+  // TYPESCRIPT / JAVASCRIPT / REACT
+  else if (['typescript', 'javascript', 'typescriptreact', 'javascriptreact'].includes(language)) {
+    // 1. Index local in-scope declarations so local variables, components, types are never flagged
+    const inScopeLocal = new Set<string>();
+    for (const l of lines) {
+      // Declarations: function, class, interface, type, enum
+      const declMatches = l.matchAll(/\b(?:function\*?|class|interface|type|enum)\s+([A-Za-z0-9_]+)/g);
+      for (const dm of declMatches) {
+        if (dm[1]) inScopeLocal.add(dm[1]);
+      }
+
+      // Variable declarations: const, let, var
+      const varMatches = l.matchAll(/\b(?:const|let|var)\s+([A-Za-z0-9_]+)/g);
+      for (const vm of varMatches) {
+        if (vm[1]) inScopeLocal.add(vm[1]);
+      }
+
+      // Destructured variable declarations: const { foo, bar: alias } = ...
+      const destructureMatches = l.matchAll(/\b(?:const|let|var)\s+\{([^}]+)\}/g);
+      for (const dm of destructureMatches) {
+        dm[1].split(',').forEach((s: string) => {
+          const sym = s.trim().split(/\s*:\s*/)[0].trim().split(/\s+as\s+/)[0].trim();
+          if (/^[a-zA-Z0-9_]+$/.test(sym)) inScopeLocal.add(sym);
+        });
+      }
+    }
+
+    // 2. Collect all imported symbols (single & multi-line imports)
+    const importedSymbols = new Set<string>();
+    const impRegex = /import\s+(?:([a-zA-Z0-9_]+)\s*,?\s*)?(?:\{([^}]+)\})?\s*from/g;
+    let impM: RegExpExecArray | null;
+    while ((impM = impRegex.exec(code)) !== null) {
+      if (impM[1]) importedSymbols.add(impM[1].trim());
+      if (impM[2]) {
+        impM[2].split(',').forEach((s: string) => {
+          const sym = s.trim().split(/\s+as\s+/)[0].trim();
+          if (sym) importedSymbols.add(sym);
+        });
+      }
+    }
+    const starImpRegex = /import\s+\*\s+as\s+([a-zA-Z0-9_]+)\s+from/g;
+    while ((impM = starImpRegex.exec(code)) !== null) {
+      if (impM[1]) importedSymbols.add(impM[1].trim());
+    }
+
+    const effectiveRoot = findProjectRoot(filePath, workspacePath, 'typescript');
+    const root = effectiveRoot || workspacePath;
+    const globalNames = tsGlobalNames(root);                // lib.dom / lib.es* / @types/node, read from the real .d.ts files
+    const reactNames = typesExportNames(root, 'react');     // hooks, FC, ReactNode ... from @types/react
+    const wsSymbols = effectiveRoot ? indexWorkspaceAllSymbols(effectiveRoot) : (workspacePath ? indexWorkspaceAllSymbols(workspacePath) : new Map());
+
+    for (let i = 0; i < lines.length; i++) {
+      const lineStr = lines[i];
+      if (lineStr.trim().startsWith('//') || lineStr.trim().startsWith('*') || lineStr.trim().startsWith('import ')) continue;
+
+      const idRegex = /\b([A-Z][a-zA-Z0-9_]*|use[A-Z][a-zA-Z0-9_]*)\b/g;
+      let m: RegExpExecArray | null;
+      while ((m = idRegex.exec(lineStr)) !== null) {
+        if (m.index > 0 && (lineStr[m.index - 1] === '.' || lineStr[m.index - 1] === '@')) continue;
+        const name = m[1];
+        if (importedSymbols.has(name) || inScopeLocal.has(name) || globalNames.has(name)) continue;
+
+        // Skip if this token is on the left-hand side of a declaration
+        const prefix = lineStr.substring(0, m.index).trim();
+        if (/(?:const|let|var|function\*?|class|interface|type|enum)\s*$/.test(prefix)) continue;
+        if (/(?:export\s+(?:default\s+)?(?:const|let|var|function\*?|class|interface|type|enum))\s*$/.test(prefix)) continue;
+
+        // Skip if it's an object property key, e.g. `{ Name: value }`
+        const afterPrefix = lineStr.substring(m.index + m[0].length).trim();
+        if (afterPrefix.startsWith(':') && !afterPrefix.startsWith('::')) {
+          if (prefix.endsWith('{') || prefix.endsWith(',')) continue;
+        }
+
+        const candidates: Array<{ label: string; importStatement: string }> = [];
+        if (reactNames.has(name)) candidates.push({ label: `react.${name}`, importStatement: `import { ${name} } from 'react';` });
+        for (const stmt of importCandidates(workspacePath, 'js', name)) {
+          if (!candidates.some((c) => c.importStatement === stmt)) {
+            candidates.push({ label: /from '([^']+)'/.exec(stmt)?.[1] ?? name, importStatement: stmt });
+          }
+        }
+
+        const wsSym = wsSymbols.get(name);
+        if (wsSym && ['typescript', 'javascript'].includes(wsSym.language)) {
+          // Guard: Never import from the same file!
+          if (isSameFile(wsSym.filePath, filePath)) {
+            continue;
+          }
+          const fromDir = path.dirname(path.resolve(filePath));
+          const toFile = path.resolve(wsSym.filePath);
+          let cleanRel = path.relative(fromDir, toFile).replace(/\\/g, '/').replace(/\.(tsx?|jsx?)$/, '');
+          if (/^[a-zA-Z]:/.test(cleanRel) || cleanRel.startsWith('/')) {
+            continue;
+          }
+          const importPath = cleanRel.startsWith('.') ? cleanRel : `./${cleanRel}`;
+          candidates.push({ label: `${name} (${importPath})`, importStatement: `import { ${name} } from '${importPath}';` });
+        }
+
+        if (candidates.length > 0) {
+          results.push({
