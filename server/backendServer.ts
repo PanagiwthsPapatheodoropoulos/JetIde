@@ -3998,3 +3998,403 @@ function detectUnresolvedSymbols(
 
         if (candidates.length > 0) {
           results.push({
+            symbol: name,
+            line: i + 1,
+            startColumn: m.index + 1,
+            endColumn: m.index + 1 + m[0].length,
+            candidates,
+          });
+        }
+      }
+    }
+  }
+
+  else if (language === 'python') {
+    const facts = pythonFactsFor(workspacePath);       // builtins + stdlib module names from the REAL interpreter
+    const text = lines.join('\n');                     // already masked (no strings / comments)
+    const importedSymbols = new Set<string>();
+    const local = new Set<string>();
+
+    for (const l of lines) {
+      const impMatch = l.match(/^\s*(?:from\s+[\w\.]+\s+import\s+([\w,\s\*]+)|import\s+([\w,\s]+))/);
+      if (impMatch) (impMatch[1] || impMatch[2] || '').split(',').forEach((s) => importedSymbols.add(s.trim().split(/\s+as\s+/).pop()!.trim()));
+      const cls = /^\s*class\s+(\w+)/.exec(l);
+      if (cls) local.add(cls[1]);
+      for (const m of l.matchAll(/(?:^|[;,(\s])(\w+)\s*(?::[^=\n]+)?=(?!=)/g)) local.add(m[1]);      // assignments and kwargs
+      for (const m of l.matchAll(/\bfor\s+([\w,\s]+?)\s+in\b/g)) m[1].split(',').forEach((n) => local.add(n.trim()));
+      for (const m of l.matchAll(/\bas\s+(\w+)/g)) local.add(m[1]);
+    }
+    for (const m of text.matchAll(/\bdef\s+(\w+)\s*\(([^)]*)\)/g)) {                                   // may span lines
+      local.add(m[1]);
+      for (const p of m[2].split(',')) { const n = p.trim().replace(/^\*+/, '').split(/[:=]/)[0].trim(); if (n) local.add(n); }
+    }
+    for (const m of text.matchAll(/\blambda\s+([^:]*):/g)) m[1].split(',').forEach((p) => local.add(p.trim().split('=')[0].trim()));
+
+    for (let i = 0; i < lines.length; i++) {
+      const lineStr = lines[i];
+      if (/^\s*(#|from\s|import\s)/.test(lineStr)) continue;
+      const idRegex = /\b([a-zA-Z_][a-zA-Z0-9_]*)\b/g;
+      let m: RegExpExecArray | null;
+      while ((m = idRegex.exec(lineStr)) !== null) {
+        const name = m[1];
+        if (m.index > 0 && lineStr[m.index - 1] === '.') continue;
+        if (importedSymbols.has(name) || local.has(name) || facts.builtins.has(name)) continue;
+        if (/^\s*=(?!=)/.test(lineStr.slice(m.index + name.length))) continue;                           // assignment / kwarg
+        if (/\b(?:def|class|import|from|as|global|nonlocal)\s+$/.test(lineStr.slice(0, m.index))) continue;
+
+        const candidates = importCandidates(workspacePath, 'py', name)
+          .map((s) => ({ label: s.replace(/^from\s+/, '').replace(/\s+import\s+/, '.'), importStatement: s }));
+        if (facts.stdlib.has(name) && !candidates.some((c) => c.importStatement === `import ${name}`)) {
+          candidates.push({ label: `${name} (stdlib)`, importStatement: `import ${name}` });
+        }
+        if (candidates.length) {
+          results.push({ symbol: name, line: i + 1, startColumn: m.index + 1, endColumn: m.index + 1 + name.length, candidates });
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+
+
+function javaPackageFromSourceRoot(filePath: string): string {
+  const norm = filePath.replace(/\\/g, '/');
+  const srcRootMarkers = ['/src/main/java/', '/src/test/java/', '/src/java/', '/src/'];
+  for (const marker of srcRootMarkers) {
+    const idx = norm.indexOf(marker);
+    if (idx !== -1) {
+      const dir = norm.substring(idx + marker.length);
+      const parts = dir.split('/').filter(Boolean);
+      parts.pop(); // remove file name if present
+      return parts.join('.');
+    }
+  }
+  return '';
+}
+
+function detectJavaPackageForPath(dirPath: string): string {
+  if (!dirPath) return '';
+  if (fs.existsSync(dirPath)) {
+    try {
+      const entries = fs.readdirSync(dirPath);
+      for (const entry of entries) {
+        if (entry.endsWith('.java')) {
+          const content = fs.readFileSync(path.join(dirPath, entry), 'utf-8');
+          const pkgMatch = content.match(/package\s+([a-zA-Z0-9_.]+)\s*;/);
+          if (pkgMatch) return pkgMatch[1];
+        }
+      }
+    } catch {}
+  }
+  return javaPackageFromSourceRoot(path.join(dirPath, 'Dummy.java'));
+}
+
+function newFileTemplate(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const baseName = path.basename(filePath, ext);
+  if (ext === '.java') {
+    const pkg = javaPackageFromSourceRoot(filePath) || detectJavaPackageForPath(path.dirname(filePath));
+    const pkgHeader = pkg ? `package ${pkg};\n\n` : '';
+    return `${pkgHeader}public class ${baseName} {\n\n}\n`;
+  }
+  return '';
+}
+
+function parseGitStatus(statusOutput: string, branchesOutput: string, gitDir: string) {
+  type St = 'untracked' | 'modified' | 'added' | 'deleted' | 'ignored' | 'conflicted';
+  let branch = 'main';
+  let ahead = 0, behind = 0, upstream = '';
+  const staged = new Set<string>();
+  const unstaged = new Set<string>();
+  const changes = new Set<string>();
+  const conflicted = new Set<string>();
+  const unversioned = new Set<string>();
+  const renames: Record<string, string> = {};
+  const fileStatuses: Record<string, St> = {};
+  const isInternal = (p: string) => { const n = p.replace(/\\/g, '/'); return n === '.jetide' || n.startsWith('.jetide/'); };
+
+  const mark = (rawPath: string, status: St) => {
+    const normRel = rawPath.replace(/\\/g, '/');
+    const absPath = path.resolve(gitDir, rawPath);
+    const normAbs = absPath.replace(/\\/g, '/');
+    const winAbs = absPath.replace(/\//g, '\\');
+    fileStatuses[normRel] = status;
+    fileStatuses[normAbs] = status;
+    fileStatuses[winAbs] = status;
+    if (status === 'ignored' || normRel.endsWith('/')) {     // folders are listed as one entry: children inherit it
+      fileStatuses[normRel.replace(/\/$/, '')] = status;
+      fileStatuses[normAbs.replace(/\/$/, '')] = status;
+      fileStatuses[winAbs.replace(/\\$/, '')] = status;
+    }
+  };
+
+  const tokens = statusOutput.split('\0');          // -z: NUL separated, never quoted; renames are "XY new\0old\0"
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    if (entry.startsWith('##')) {
+      const m = entry.match(/^##\s+(?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.(\S+))?(?:\s+\[(.*)\])?$/);
+      if (m) {
+        branch = m[1].startsWith('HEAD (no branch)') ? 'HEAD' : m[1];
+        upstream = m[2] || '';
+        ahead = Number(/ahead (\d+)/.exec(m[3] || '')?.[1] ?? 0);
+        behind = Number(/behind (\d+)/.exec(m[3] || '')?.[1] ?? 0);
+      }
+      continue;
+    }
+    if (!/^[ MADRCU?!]{2} /.test(entry)) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const rawPath = entry.slice(3);
+    const origPath = x === 'R' || x === 'C' || y === 'R' || y === 'C' ? tokens[++i] || '' : '';
+
+    const isConflicted = /^(DD|AU|UD|UA|DU|AA|UU)$/.test(x + y);
+    if (isConflicted) conflicted.add(rawPath);
+    if (isInternal(rawPath)) continue;
+
+    let status: St = isConflicted ? 'conflicted' : 'modified';
+    if (x === '?' || y === '?') status = 'untracked';
+    else if (x === '!' || y === '!') status = 'ignored';
+    else if (x === 'A' || y === 'A' || x === 'R' || x === 'C') status = 'added';
+    else if (x === 'D' || y === 'D') status = 'deleted';
+
+    if (status === 'untracked') unversioned.add(rawPath);
+    else if (status !== 'ignored') changes.add(rawPath);
+
+    if (x !== ' ' && x !== '?' && x !== '!') staged.add(rawPath);
+    if (y !== ' ' && y !== '!') unstaged.add(rawPath);
+    else if (x === '?') unstaged.add(rawPath);
+
+    mark(rawPath, status);
+    if (origPath && x !== 'C' && y !== 'C') {          // a rename also deletes the old path: list it so it can be committed / rolled back too
+      renames[rawPath] = origPath;
+      if (!isInternal(origPath)) { changes.add(origPath); staged.add(origPath); mark(origPath, 'deleted'); }
+    }
+  }
+
+  return {
+    branch,
+    repoName: path.basename(gitDir),
+    repoPath: gitDir,
+    staged: [...staged],
+    unstaged: [...unstaged],
+    changes: [...changes],
+    unversioned: [...unversioned],
+    conflicted: [...conflicted],
+    renames,
+    fileStatuses,
+    ahead,
+    behind,
+    upstream,
+    hasChanges: staged.size > 0 || unstaged.size > 0 || unversioned.size > 0,
+  };
+}
+
+const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
+
+function runTmpDir(name: string): string {
+  const d = path.join(os.tmpdir(), 'jetide-run', name);
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+
+function pythonCommand(dir?: string): string {
+  const q = (p: string) => (/\s/.test(p) ? `"${p}"` : p);
+  const stored = dir ? storedPythonFor(dir) : null;            // 1. interpreter picked in the status bar
+  if (stored) return q(stored);
+  if (userSettings.pythonPath) return q(userSettings.pythonPath);   // 2. Settings
+  if (dir) {
+    const venv = findProjectVenvPython(dir);
+    if (venv) return q(venv);
+  }
+  if (process.platform === 'win32') return 'python';
+  return resolveOnPathSync('python3') ? 'python3' : 'python';
+}
+
+function mvnWrapper(dir: string, parentDir?: string): string {
+  const win = process.platform === 'win32';
+  const name = win ? 'mvnw.cmd' : 'mvnw';
+  if (fs.existsSync(path.join(dir, name))) return win ? `.\\${name}` : `./${name}`;
+  if (parentDir && fs.existsSync(path.join(parentDir, name))) return path.relative(dir, path.join(parentDir, name));
+  return 'mvn';
+}
+
+function mavenRunArgs(dir: string): { args: string[]; label: string } {
+  let pom = '';
+  try { pom = fs.readFileSync(path.join(dir, 'pom.xml'), 'utf-8'); } catch {}
+  if (/spring-boot/.test(pom)) return { args: ['spring-boot:run'], label: 'Spring Boot' };
+  if (/quarkus/.test(pom)) return { args: ['quarkus:dev'], label: 'Quarkus' };
+  if (/exec-maven-plugin/.test(pom)) return { args: ['exec:java'], label: 'Maven exec' };
+  return { args: ['compile'], label: 'Maven' };
+}
+
+function gradleWrapper(dir: string, parentDir?: string): string {
+  const win = process.platform === 'win32';
+  const name = win ? 'gradlew.bat' : 'gradlew';
+  if (fs.existsSync(path.join(dir, name))) return win ? `.\\${name}` : `./${name}`;
+  if (parentDir && fs.existsSync(path.join(parentDir, name))) return path.relative(dir, path.join(parentDir, name));
+  return 'gradle';
+}
+
+function gradleRunArgs(dir: string): { args: string[]; label: string } {
+  let text = '';
+  for (const f of ['build.gradle.kts', 'build.gradle']) { try { text = fs.readFileSync(path.join(dir, f), 'utf-8'); break; } catch {} }
+  if (/spring-boot|org\.springframework\.boot/.test(text)) return { args: ['bootRun'], label: 'Spring Boot (Gradle)' };
+  if (/quarkus/.test(text)) return { args: ['quarkusDev'], label: 'Quarkus (Gradle)' };
+  if (/\bapplication\b/.test(text)) return { args: ['run'], label: 'Gradle application' };
+  return { args: ['build'], label: 'Gradle' };
+}
+
+function detectRunnerConfig(filePath: string, cwd?: string): { command: string; args: string[]; name: string; cwd: string } {
+  const ext = path.extname(filePath).toLowerCase();
+  const dir = path.dirname(filePath);
+  const fileName = path.basename(filePath);
+  const baseName = path.basename(filePath, ext);
+  const effectiveCwd = cwd || dir;
+
+  // Python
+  if (ext === '.py') {
+    return {
+      command: pythonCommand(effectiveCwd),
+      args: ['-u', `"${filePath}"`],
+      name: `Python: ${fileName}`,
+      cwd: effectiveCwd
+    };
+  }
+
+  // Java / Maven / Spring Boot
+  if (ext === '.java') {
+    let parent = dir;
+    let mavenRoot: string | null = null;
+    while (parent && parent !== path.dirname(parent)) {
+      if (fs.existsSync(path.join(parent, 'pom.xml'))) {
+        mavenRoot = parent;
+        break;
+      }
+      parent = path.dirname(parent);
+    }
+
+    if (mavenRoot) {
+      const mvnCmd = mvnWrapper(mavenRoot);
+      const mv = mavenRunArgs(mavenRoot);
+      let mvArgs = mv.args;
+      if (mv.label === 'Maven') {   // plain Maven (no Spring/Quarkus/exec plugin): run THIS file's main class
+        try {
+          const src = fs.readFileSync(filePath, 'utf-8');
+          const pk = (src.match(/^\s*package\s+([\w.]+)\s*;/m) || [])[1];
+          if (/static\s+void\s+main\s*\(/.test(src)) mvArgs = ['compile', 'exec:java', `-Dexec.mainClass=${pk ? pk + '.' : ''}${baseName}`];
+        } catch {}
+      }
+      return {
+        command: mvnCmd,
+        args: mvArgs,
+        name: `${mv.label} (${path.basename(mavenRoot)})`,
+        cwd: mavenRoot
+      };
+    }
+
+    for (let g = dir; g && g !== path.dirname(g); g = path.dirname(g)) {
+      if (fs.existsSync(path.join(g, 'build.gradle')) || fs.existsSync(path.join(g, 'build.gradle.kts'))) {
+        const gr = gradleRunArgs(g);
+        return { command: gradleWrapper(g), args: gr.args, name: `${gr.label} (${path.basename(g)})`, cwd: g };
+      }
+    }
+    let pkg = '';
+    try { pkg = (fs.readFileSync(filePath, 'utf-8').match(/^\s*package\s+([\w.]+)\s*;/m) || [])[1] || ''; } catch {}
+    const srcRoot = pkg ? path.resolve(dir, ...pkg.split('.').map(() => '..')) : dir;
+    const outDir = runTmpDir('java');
+    return {
+      command: 'javac',
+      args: ['-d', `"${outDir}"`, '-sourcepath', `"${srcRoot}"`, `"${filePath}"`, '&&', 'java', '-cp', `"${outDir}"`, pkg ? `${pkg}.${baseName}` : baseName],
+      name: `Java: ${baseName}`,
+      cwd: srcRoot
+    };
+  }
+
+  // Rust
+  if (ext === '.rs') {
+    let parent = dir;
+    let cargoRoot: string | null = null;
+    while (parent && parent !== path.dirname(parent)) {
+      if (fs.existsSync(path.join(parent, 'Cargo.toml'))) {
+        cargoRoot = parent;
+        break;
+      }
+      parent = path.dirname(parent);
+    }
+    if (cargoRoot) {
+      return {
+        command: 'cargo',
+        args: ['run'],
+        name: `Cargo: ${path.basename(cargoRoot)}`,
+        cwd: cargoRoot
+      };
+    }
+    return {
+      command: 'rustc',
+      args: [`"${filePath}"`, '-o', `"${path.join(runTmpDir('rust'), baseName + EXE_SUFFIX)}"`, '&&', `"${path.join(runTmpDir('rust'), baseName + EXE_SUFFIX)}"`],
+      name: `Rust: ${baseName}`,
+      cwd: dir
+    };
+  }
+
+  // Go
+  if (ext === '.go') {
+    return {
+      command: 'go',
+      args: ['run', `"${filePath}"`],
+      name: `Go: ${fileName}`,
+      cwd: dir
+    };
+  }
+
+  // C# / .NET
+  if (ext === '.cs') {
+    return {
+      command: 'dotnet',
+      args: ['run'],
+      name: `.NET: ${baseName}`,
+      cwd: dir
+    };
+  }
+
+  // TypeScript / JavaScript
+  if (['.ts', '.tsx', '.js', '.jsx'].includes(ext)) {
+    let parent = dir;
+    let pkgRoot: string | null = null;
+    while (parent && parent !== path.dirname(parent)) {
+      if (fs.existsSync(path.join(parent, 'package.json'))) {
+        pkgRoot = parent;
+        break;
+      }
+      parent = path.dirname(parent);
+    }
+    if (pkgRoot) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf-8'));
+        if (pkg.scripts && pkg.scripts.dev) {
+          return {
+            command: 'npm',
+            args: ['run', 'dev'],
+            name: `npm dev (${pkg.name || path.basename(pkgRoot)})`,
+            cwd: pkgRoot
+          };
+        }
+      } catch {}
+    }
+    return {
+      command: 'npx',
+      args: ['tsx', `"${filePath}"`],
+      name: `Node/TS: ${fileName}`,
+      cwd: dir
+    };
+  }
+
+  // C / C++
+  if (['.c', '.cpp'].includes(ext)) {
+    const compiler = ext === '.cpp' ? 'g++' : 'gcc';
+    return {
+      command: compiler,
+      args: [`"${filePath}"`, '-o', `"${path.join(runTmpDir('c'), baseName + EXE_SUFFIX)}"`, '&&', `"${path.join(runTmpDir('c'), baseName + EXE_SUFFIX)}"`],
