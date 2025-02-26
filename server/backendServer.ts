@@ -4398,3 +4398,403 @@ function detectRunnerConfig(filePath: string, cwd?: string): { command: string; 
     return {
       command: compiler,
       args: [`"${filePath}"`, '-o', `"${path.join(runTmpDir('c'), baseName + EXE_SUFFIX)}"`, '&&', `"${path.join(runTmpDir('c'), baseName + EXE_SUFFIX)}"`],
+      name: `C/C++: ${fileName}`,
+      cwd: dir
+    };
+  }
+
+  // If XML / POM / Config in a project, run the project toolchain instead of node!
+  if (['.xml', '.json', '.yaml', '.yml', '.md', '.txt', '.properties'].includes(ext)) {
+    // Check if Maven project
+    let cur = dir;
+    while (cur && cur !== path.dirname(cur)) {
+      if (fs.existsSync(path.join(cur, 'pom.xml'))) {
+        const mvn = mvnWrapper(cur);
+        const mv2 = mavenRunArgs(cur);
+        return {
+          command: mvn,
+          args: mv2.args,
+          name: `${mv2.label} (${path.basename(cur)})`,
+          cwd: cur
+        };
+      }
+      if (fs.existsSync(path.join(cur, 'package.json'))) {
+        return {
+          command: 'npm',
+          args: ['run', 'dev'],
+          name: `npm dev (${path.basename(cur)})`,
+          cwd: cur
+        };
+      }
+      cur = path.dirname(cur);
+    }
+
+    return {
+      command: 'echo',
+      args: [`"File ${fileName} is a configuration/data file. To run this project, select a code file or launch your project service."`],
+      name: `Info: ${fileName}`,
+      cwd: dir
+    };
+  }
+
+  // Script interpreters
+  const scriptInterpreters: Record<string, { cmd: string; args?: string[] }> = {
+    '.sh': { cmd: 'bash' },
+    '.bash': { cmd: 'bash' },
+    '.zsh': { cmd: 'zsh' },
+    '.rb': { cmd: 'ruby' },
+    '.php': { cmd: 'php' },
+    '.lua': { cmd: 'lua' },
+    '.pl': { cmd: 'perl' },
+    '.pm': { cmd: 'perl' },
+    '.r': { cmd: 'Rscript' },
+    '.kts': { cmd: 'kotlinc', args: ['-script'] },
+    '.swift': { cmd: 'swift' },
+    '.dart': { cmd: 'dart', args: ['run'] },
+    '.ps1': { cmd: process.platform === 'win32' ? 'powershell' : 'pwsh', args: ['-ExecutionPolicy', 'Bypass', '-File'] },
+    '.bat': { cmd: 'cmd.exe', args: ['/c'] },
+    '.cmd': { cmd: 'cmd.exe', args: ['/c'] },
+  };
+  if (scriptInterpreters[ext]) {
+    const inter = scriptInterpreters[ext];
+    return {
+      command: inter.cmd,
+      args: [...(inter.args || []), `"${filePath}"`],
+      name: `${inter.cmd}: ${fileName}`,
+      cwd: effectiveCwd
+    };
+  }
+
+  // Default fallback
+  return {
+    command: 'node',
+    args: [`"${filePath}"`],
+    name: `Run: ${fileName}`,
+    cwd: dir
+  };
+}
+
+const openNativeFolderPicker = (title = 'Select Project Folder') => pickPath('folder', title);
+const openNativeFilePicker = (title = 'Select File') => pickPath('file', title);
+
+function ecRegex(glob: string): RegExp {
+  let s = '^';
+  let i = 0;
+  while (i < glob.length) {
+    const c = glob[i++];
+    if (c === '*') {
+      if (glob[i] === '*') { i++; if (glob[i] === '/') { i++; s += '(?:.*/)?'; } else s += '.*'; } else s += '[^/]*';
+    } else if (c === '?') s += '[^/]';
+    else if (c === '{') {
+      let depth = 1, opts = '';
+      while (i < glob.length && depth > 0) {
+        const ch = glob[i++];
+        if (ch === '{') depth++;
+        else if (ch === '}') { depth--; if (depth === 0) break; }
+        opts += ch;
+      }
+      s += '(' + opts.split(',').map((p) => ecRegex(p).source.slice(1, -1)).join('|') + ')';
+    } else if (c === '[') {
+      let cls = '';
+      while (i < glob.length && glob[i] !== ']') cls += glob[i++];
+      i++;
+      s += '[' + cls + ']';
+    } else if (/[.+^$()|{}]/.test(c)) s += '\\' + c;
+    else s += c;
+  }
+  return new RegExp(s + '$');
+}
+
+export async function editorConfigFor(targetFile: string): Promise<Record<string, string>> {
+  const result: Record<string, string> = {};
+  const configs: Array<{ dir: string; content: string }> = [];
+  let cur = path.dirname(path.resolve(targetFile));
+  while (cur && cur !== path.dirname(cur)) {
+    const p = path.join(cur, '.editorconfig');
+    if (await exists(p)) {
+      try {
+        const text = await fs.promises.readFile(p, 'utf-8');
+        configs.unshift({ dir: cur, content: text });
+        if (/^\s*root\s*=\s*true/im.test(text)) break;
+      } catch {}
+    }
+    cur = path.dirname(cur);
+  }
+  for (const { dir, content } of configs) {
+    const rel = path.relative(dir, targetFile).replace(/\\/g, '/');
+    let sectionApplies = false;
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.replace(/^[;#].*$/, '').trim();
+      if (!line) continue;
+      const sec = line.match(/^\[(.*)\]$/);
+      if (sec) {
+        const pat = sec[1].trim();
+        // spec: no "/" => the file name at any depth; with "/" => relative to the folder of this .editorconfig
+        sectionApplies = pat.includes('/')
+          ? ecRegex(pat.replace(/^\//, '')).test(rel)
+          : ecRegex(pat).test(path.basename(targetFile));
+        continue;
+      }
+      if (sectionApplies) {
+        const kv = line.match(/^([\w.-]+)\s*=\s*(.+)$/);
+        if (kv) result[kv[1].toLowerCase()] = kv[2].trim().toLowerCase();
+      }
+    }
+  }
+  return result;
+}
+
+async function detectProjectType(dirPath: string): Promise<string> {
+  const parts: string[] = [];
+  try {
+    const files = await fs.promises.readdir(dirPath).catch(() => [] as string[]);
+    const fileSet = new Set(files.map((f) => f.toLowerCase()));
+    if (fileSet.has('pom.xml')) {
+      const pom = await fs.promises.readFile(path.join(dirPath, 'pom.xml'), 'utf-8').catch(() => '');
+      if (/quarkus/i.test(pom)) parts.push('Maven / Quarkus');
+      else parts.push(/spring-boot/.test(pom) ? 'Maven / Spring Boot' : 'Maven');
+    }
+    if (fileSet.has('build.gradle') || fileSet.has('build.gradle.kts')) {
+      const grad = await fs.promises.readFile(path.join(dirPath, fileSet.has('build.gradle.kts') ? 'build.gradle.kts' : 'build.gradle'), 'utf-8').catch(() => '');
+      parts.push(/spring-boot|springframework\.boot/.test(grad) ? 'Gradle / Spring Boot' : 'Gradle');
+    }
+    if (fileSet.has('package.json')) {
+      try {
+        const pkg = JSON.parse(await fs.promises.readFile(path.join(dirPath, 'package.json'), 'utf-8'));
+        const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        if (deps['next']) parts.push('Next.js');
+        else if (deps['@angular/core']) parts.push('Angular');
+        else if (deps['svelte']) parts.push('Svelte');
+        else if (deps['vue']) parts.push('Vue');
+        else if (deps['react']) parts.push('React');
+        else if (deps['electron']) parts.push('Electron');
+        else if (deps['express']) parts.push('Express / Node');
+        else parts.push('Node.js');
+      } catch {
+        parts.push('Node.js');
+      }
+    }
+    if (fileSet.has('cargo.toml')) parts.push('Rust');
+    if (fileSet.has('requirements.txt') || fileSet.has('pyproject.toml') || fileSet.has('setup.py') || files.some((f) => f.endsWith('.py'))) parts.push('Python');
+    if (fileSet.has('go.mod')) parts.push('Go');
+    if (files.some((f) => f.endsWith('.sln') || f.endsWith('.csproj'))) parts.push('.NET / C#');
+    if (fileSet.has('docker-compose.yml') || fileSet.has('docker-compose.yaml') || fileSet.has('dockerfile')) parts.push('Docker');
+    if (fileSet.has('.git')) parts.push('Git');
+  } catch {}
+
+  return parts.length > 0 ? parts.join(', ') : 'Project Folder';
+}
+
+// ---- persistent run configurations (.jetide/runConfigurations.json) ----
+const RUN_CONFIG_FILE = (ws: string) => path.join(ws, '.jetide', 'runConfigurations.json');
+const expandVars = (s: string, ws: string) =>
+  s.replace(/\$\{workspaceFolder\}/g, ws).replace(/\$\{workspaceFolderBasename\}/g, path.basename(ws));
+
+/** Accepts the hand-written file format ({type:'npm',script}, {type:'python',file}, plain {command,args}, compounds) and returns what the runner executes. */
+function normalizeRunConfig(raw: any, ws: string): Record<string, any> | null {
+  if (!raw || typeof raw !== 'object' || typeof raw.name !== 'string' || !raw.name.trim()) return null;
+  const out: Record<string, any> = { name: raw.name.trim().slice(0, 120) };
+  for (const k of ['id', 'type', 'script', 'file', 'pythonPath', 'mainClass', 'programArgs', 'envVars']) {
+    if (typeof raw[k] === 'string') out[k] = raw[k];
+  }
+  if (Array.isArray(raw.compound)) {
+    return { ...out, compound: raw.compound.map(String).slice(0, 20), command: '', args: [], cwd: ws };
+  }
+  const cwd = path.resolve(ws, expandVars(String(raw.cwd || '.'), ws));
+  const userArgs: string[] = Array.isArray(raw.args) ? raw.args.map((a: unknown) => expandVars(String(a), ws)) : [];
+  out.cwd = cwd;
+
+  if (raw.type === 'npm' && typeof raw.script === 'string' && raw.script) {
+    const pm = packageManagerFor(cwd);
+    out.command = pm.cmd;
+    out.args = [...pm.run(raw.script), ...(userArgs.length ? [...(pm.cmd === 'npm' || pm.cmd === 'bun' ? ['--'] : []), ...userArgs] : [])];
+  } else if (raw.type === 'python' && typeof raw.file === 'string' && raw.file) {
+    out.command = typeof raw.pythonPath === 'string' && raw.pythonPath
+      ? path.resolve(ws, expandVars(raw.pythonPath, ws))
+      : pythonCommand(cwd);
+    out.args = ['-u', raw.file, ...userArgs];
+  } else if (raw.type === 'node' && typeof raw.file === 'string' && raw.file) {
+    out.command = 'node';
+    out.args = [raw.file, ...userArgs];
+  } else if (raw.type === 'java' && typeof raw.mainClass === 'string' && raw.mainClass) {
+    out.command = 'java';
+    out.args = Array.isArray(raw.classpath) && raw.classpath.length ? ['-cp', raw.classpath.map((c: unknown) => path.resolve(ws, expandVars(String(c), ws))).join(path.delimiter)] : [];
+    out.mainClass = raw.mainClass;
+    if (userArgs.length) out.programArgs = userArgs.join(' ');
+  } else {
+    out.command = expandVars(String(raw.command || ''), ws);
+    if (!out.command) return null;
+    out.args = userArgs;
+  }
+  if (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) {
+    out.env = Object.fromEntries(Object.entries(raw.env)
+      .filter(([k]) => /^[A-Za-z_]\w*$/.test(k))
+      .map(([k, v]) => [k, expandVars(String(v), ws)]));
+  }
+  return out;
+}
+
+function readRunConfigFile(ws: string): Array<Record<string, any>> {
+  try {
+    const parsed = JSON.parse(stripJsonc(fs.readFileSync(RUN_CONFIG_FILE(ws), 'utf8')));
+    const list: unknown[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.configurations) ? parsed.configurations : [];
+    return list.slice(0, 100).map((c) => normalizeRunConfig(c, ws)).filter((c): c is Record<string, any> => !!c);
+  } catch { return []; }
+}
+
+function detectEditorConfigs(dirPath: string): Array<{ name: string; command: string; args: string[]; cwd: string }> {
+  const out: Array<{ name: string; command: string; args: string[]; cwd: string }> = [];
+  // .vscode/launch.json and tasks.json
+  const launchPath = path.join(dirPath, '.vscode', 'launch.json');
+  if (fs.existsSync(launchPath)) {
+    try {
+      const text = fs.readFileSync(launchPath, 'utf-8');
+      const data = JSON.parse(stripJsonc(text));
+      for (const c of Array.isArray(data.configurations) ? data.configurations : []) {
+        if (c.name && (c.program || c.runtimeExecutable || c.command)) {
+          const cmd = c.runtimeExecutable || (c.type === 'node' ? 'node' : (c.type === 'python' ? 'python' : ''));
+          if (cmd || c.program) {
+            out.push({
+              name: `launch: ${c.name}`,
+              command: cmd || c.program,
+              args: Array.isArray(c.args) ? c.args : (c.program && cmd ? [c.program] : []),
+              cwd: c.cwd ? path.resolve(dirPath, c.cwd) : dirPath,
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+  const tasksPath = path.join(dirPath, '.vscode', 'tasks.json');
+  if (fs.existsSync(tasksPath)) {
+    try {
+      const text = fs.readFileSync(tasksPath, 'utf-8');
+      const data = JSON.parse(stripJsonc(text));
+      for (const t of Array.isArray(data.tasks) ? data.tasks : []) {
+        if (t.label && t.command) {
+          out.push({
+            name: `task: ${t.label}`,
+            command: t.command,
+            args: Array.isArray(t.args) ? t.args : [],
+            cwd: t.options?.cwd ? path.resolve(dirPath, t.options.cwd) : dirPath,
+          });
+        }
+      }
+    } catch {}
+  }
+  return out;
+}
+
+function packageManagerFor(dir: string): { cmd: string; run: (s: string) => string[] } {
+  const has = (f: string) => fs.existsSync(path.join(dir, f));
+  const cmd = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : (has('bun.lockb') || has('bun.lock')) ? 'bun' : 'npm';
+  return { cmd, run: (s) => (cmd === 'npm' || cmd === 'bun' ? ['run', s] : [s]) };
+}
+
+function detectAllWorkspaceConfigs(dirPath: string): Array<{ name: string; command: string; args: string[]; cwd: string }> {
+  const configs: Array<{ name: string; command: string; args: string[]; cwd: string }> = [];
+
+  try {
+    if (!fs.existsSync(dirPath)) return configs;
+    configs.push(...detectEditorConfigs(dirPath));
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+
+    // Root-level checks
+    const files = entries.filter(e => !e.isDirectory()).map(e => e.name);
+    const fileSet = new Set(files.map(f => f.toLowerCase()));
+
+    // 1. Maven / Spring Boot Root
+    if (fileSet.has('pom.xml')) {
+      const mvnCmd = mvnWrapper(dirPath);
+      const mvRoot = mavenRunArgs(dirPath);
+      configs.push({
+        name: `${mvRoot.label}: ${path.basename(dirPath)}`,
+        command: mvnCmd,
+        args: mvRoot.args,
+        cwd: dirPath,
+      });
+    }
+
+    // 1b. Gradle root
+    if (fileSet.has('build.gradle') || fileSet.has('build.gradle.kts')) {
+      const gr = gradleRunArgs(dirPath);
+      configs.push({ name: `${gr.label}: ${path.basename(dirPath)}`, command: gradleWrapper(dirPath), args: gr.args, cwd: dirPath });
+    }
+
+    // 2. Node.js Root
+    if (fileSet.has('package.json')) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(dirPath, 'package.json'), 'utf-8'));
+        if (pkg.scripts) {
+          const pm = packageManagerFor(dirPath);
+          const label = pkg.name || path.basename(dirPath);
+          const order = ['dev', 'start', 'serve', 'build', 'test', 'lint'];
+          const names = Object.keys(pkg.scripts).sort((a, b) => ((order.indexOf(a) + 1) || 99) - ((order.indexOf(b) + 1) || 99));
+          for (const s of names.slice(0, 25)) {
+            configs.push({ name: `${pm.cmd} ${s} (${label})`, command: pm.cmd, args: pm.run(s), cwd: dirPath });
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Cargo Root
+    if (fileSet.has('cargo.toml')) {
+      configs.push({
+        name: `cargo run (${path.basename(dirPath)})`,
+        command: 'cargo',
+        args: ['run'],
+        cwd: dirPath,
+      });
+    }
+
+    // 4. Docker Compose
+    if (fileSet.has('docker-compose.yml') || fileSet.has('docker-compose.yaml')) {
+      configs.push({
+        name: `Docker Compose (${path.basename(dirPath)})`,
+        command: 'docker',
+        args: ['compose', 'up'],
+        cwd: dirPath,
+      });
+    }
+
+    // 5. Python entrypoints in root
+    for (const f of files) {
+      if (f.endsWith('.py')) {
+        configs.push({
+          name: `Python: ${f}`,
+          command: pythonCommand(dirPath),
+          args: ['-u', f],
+          cwd: dirPath,
+        });
+      }
+    }
+
+    // 6. Subdirectory modules (e.g. multi-service Maven / Node apps like service-gateway, service-ingestor)
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      if (ent.name.startsWith('.') || isExcludedDir(ent.name)) continue;
+
+      const subPath = path.join(dirPath, ent.name);
+      try {
+        const subFiles = fs.readdirSync(subPath);
+        const subSet = new Set(subFiles.map(f => f.toLowerCase()));
+
+        if (subSet.has('pom.xml')) {
+          const mvnCmd = mvnWrapper(subPath, dirPath);
+          const mvSub = mavenRunArgs(subPath);
+          configs.push({
+            name: `${mvSub.label}: ${ent.name}`,
+            command: mvnCmd,
+            args: mvSub.args,
+            cwd: subPath,
+          });
+        } else if (subSet.has('build.gradle') || subSet.has('build.gradle.kts')) {
+          const gr = gradleRunArgs(subPath);
+          configs.push({ name: `${gr.label}: ${ent.name}`, command: gradleWrapper(subPath, dirPath), args: gr.args, cwd: subPath });
+        } else if (subSet.has('package.json')) {
+          configs.push({
+            name: `npm run dev (${ent.name})`,
+            command: 'npm',
+            args: ['run', 'dev'],
+            cwd: subPath,
+          });
