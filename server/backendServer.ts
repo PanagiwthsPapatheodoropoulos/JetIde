@@ -4798,3 +4798,17 @@ function detectAllWorkspaceConfigs(dirPath: string): Array<{ name: string; comma
             args: ['run', 'dev'],
             cwd: subPath,
           });
+        } else if (subSet.has('cargo.toml')) {
+          configs.push({
+            name: `cargo run (${ent.name})`,
+            command: 'cargo',
+            args: ['run'],
+            cwd: subPath,
+          });
+        }
+      } catch {}
+    }
+  } catch {}
+
+  return configs;
+}
