@@ -398,3 +398,403 @@ export const IDEProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const open = [...getExpanded(workspacePath)].slice(-60).map((p) => `&expand=${encodeURIComponent(p)}`).join('');
       const res = await fetch(`/api/fs/tree?path=${encodeURIComponent(workspacePath)}${open}`);
+      const data = await res.json();
+      if (workspaceRef.current !== workspacePath) return;
+      if (data.success && data.tree) {
+        setWorkspaceTree(data.tree);
+      }
+    } catch (e) {
+      console.error('Failed to load workspace tree', e);
+    }
+  }, [workspacePath]);
+
+  const folderStatusMap = React.useMemo(() => {
+    const folders = new Map<string, GitFileStatus>();
+    if (!gitStatus?.isGit || !gitStatus?.fileStatuses) return folders;
+
+    const rank: Record<GitFileStatus, number> = {
+      conflicted: 5,
+      modified: 4,
+      added: 3,
+      untracked: 2,
+      deleted: 1,
+      ignored: 0,
+    };
+
+    const repoNorm = (gitStatus.repoPath || workspacePath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+
+    const applyFolder = (folderPath: string, st: GitFileStatus) => {
+      const prev = folders.get(folderPath);
+      if (!prev || (rank[st] ?? 0) > (rank[prev] ?? 0)) {
+        folders.set(folderPath, st);
+      }
+    };
+
+    for (const [rawPath, st] of Object.entries(gitStatus.fileStatuses)) {
+      if (st === 'ignored') continue;
+      const norm = rawPath.replace(/\\/g, '/');
+      const fullPath = norm.startsWith('/') || /^[a-zA-Z]:/.test(norm)
+        ? norm
+        : (repoNorm ? `${repoNorm}/${norm}` : norm);
+
+      let dir = fullPath.substring(0, fullPath.lastIndexOf('/'));
+      while (dir && dir.length >= repoNorm.length) {
+        applyFolder(dir, st);
+        applyFolder(dir.toLowerCase(), st);
+        if (repoNorm && dir.startsWith(repoNorm)) {
+          const relDir = dir.substring(repoNorm.length).replace(/^\//, '');
+          if (relDir) {
+            applyFolder(relDir, st);
+            applyFolder(relDir.toLowerCase(), st);
+          }
+        }
+        const nextSlash = dir.lastIndexOf('/');
+        if (nextSlash <= 0) break;
+        dir = dir.substring(0, nextSlash);
+      }
+    }
+    return folders;
+  }, [gitStatus, workspacePath]);
+
+  const gitStatusCache = React.useMemo(() => new Map<string, GitFileStatus | null>(), [gitStatus]);
+  const computeGitFileStatus = (targetPath: string): GitFileStatus | null => {
+    if (!gitStatus?.isGit || !gitStatus?.fileStatuses) return null;
+    const map = gitStatus.fileStatuses;
+
+    if (map[targetPath]) return map[targetPath];
+    const normForward = targetPath.replace(/\\/g, '/');
+    if (map[normForward]) return map[normForward];
+    const normBack = targetPath.replace(/\//g, '\\');
+    if (map[normBack]) return map[normBack];
+
+    let rel: string | undefined;
+    const repoPath = gitStatus.repoPath || workspacePath;
+    if (repoPath) {
+      const repoNorm = repoPath.replace(/\\/g, '/');
+      if (normForward.startsWith(repoNorm)) {
+        rel = normForward.substring(repoNorm.length).replace(/^\//, '');
+        if (map[rel]) return map[rel];
+        const relBack = rel.replace(/\//g, '\\');
+        if (map[relBack]) return map[relBack];
+      }
+    }
+
+    // Check if targetPath is a folder containing changed files
+    const folderHit =
+      folderStatusMap.get(normForward) ??
+      folderStatusMap.get(normForward.toLowerCase()) ??
+      (rel ? (folderStatusMap.get(rel) ?? folderStatusMap.get(rel.toLowerCase())) : undefined);
+    if (folderHit) return folderHit;
+
+    // Untracked / ignored folders are listed as a single entry: their children inherit that status.
+    const floor = (gitStatus.repoPath || '').replace(/\\/g, '/').length;
+    let cur = normForward.replace(/\/+$/, '');
+    for (let i = cur.lastIndexOf('/'); i > floor && i > 0; i = cur.lastIndexOf('/')) {
+      cur = cur.slice(0, i);
+      const st = map[cur] ?? map[cur.replace(/\//g, '\\')];
+      if (st === 'untracked' || st === 'ignored') return st;
+    }
+
+    return null;
+  };
+  const getGitFileStatus = useCallback((targetPath: string): GitFileStatus | null => {
+    const hit = gitStatusCache.get(targetPath);
+    if (hit !== undefined) return hit;
+    const st = computeGitFileStatus(targetPath);
+    if (gitStatusCache.size > 20000) gitStatusCache.clear();
+    gitStatusCache.set(targetPath, st);
+    return st;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gitStatus, gitStatusCache, folderStatusMap]);
+
+  // Refresh Run Configurations
+  const refreshRunConfigs = useCallback(async () => {
+    if (!workspacePath) {
+      setAvailableRunConfigs([]);
+      setSelectedRunConfig(null);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/run/configs?path=${encodeURIComponent(workspacePath)}`);
+      const data = await res.json();
+      if (workspaceRef.current !== workspacePath) return;
+      if (data.success && Array.isArray(data.configs)) {
+        if (Array.isArray(data.saved) && data.saved.length) adoptFileConfigs(workspacePath, data.saved as RunConfig[]);
+        const list = mergeConfigs(workspacePath, data.configs as RunConfig[]);   // saved + detected: the same list the modal edits
+        setAvailableRunConfigs(list);
+        setSelectedRunConfig(prev => {
+          const want = prev?.name || readSelectedName(workspacePath);
+          return list.find((c) => c.name === want) ?? list[0] ?? null;          // fresh object, not a stale copy
+        });
+      }
+    } catch (e) {
+      console.error('Failed to load run configs', e);
+    }
+  }, [workspacePath]);
+
+  useEffect(() => {
+    let cancelled = false;
+    waitForBackend().then(async (up) => {
+      if (cancelled || !up) return;
+      if (workspacePath) {          // git / fs endpoints only work inside folders the user opened: register this one first
+        await ensureGranted(workspacePath);
+        if (cancelled) return;
+      }
+      refreshTree();
+      refreshGit();
+      refreshRunConfigs();
+    });
+    return () => { cancelled = true; };
+  }, [workspacePath, refreshTree, refreshGit, refreshRunConfigs]);
+
+  // The Run/Debug Configurations dialog saved something: reload the list; remember the selected configuration
+  useEffect(() => {
+    let t: any;
+    const on = () => { clearTimeout(t); t = setTimeout(() => void refreshRunConfigs(), 300); };
+    window.addEventListener('jetide:run-configs-changed', on);
+    return () => { clearTimeout(t); window.removeEventListener('jetide:run-configs-changed', on); };
+  }, [refreshRunConfigs]);
+  useEffect(() => {
+    if (workspacePath && selectedRunConfig) saveSelectedName(workspacePath, selectedRunConfig.name);
+  }, [workspacePath, selectedRunConfig]);
+
+  // Boot every language server this workspace needs BEFORE the first keystroke (no cold start)
+  useEffect(() => {
+    if (!workspacePath) return;
+    let cancelled = false;
+    const kick = (attempt = 0) => {
+      fetch('/api/lsp/warmup-workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspacePath }),
+      })
+        .then(() => { window.dispatchEvent(new CustomEvent('lsp-status-update')); })
+        .catch(() => { if (!cancelled && attempt < 6) setTimeout(() => kick(attempt + 1), 1500 * (attempt + 1)); });
+    };
+    waitForBackend().then((up) => { if (up && !cancelled) kick(); });
+    return () => { cancelled = true; };
+  }, [workspacePath]);
+
+    // Backend restarted / recovered: servers are gone, so boot them again instead of leaving a cold editor.
+  useEffect(() => {
+    if (!workspacePath) return;
+    const onUp = () => {
+      grants.clear();
+      void ensureGranted(workspacePath).then(() => {
+        void refreshTree();
+        void refreshGit();
+        void refreshRunConfigs();
+      });
+      fetch('/api/lsp/warmup-workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspacePath }),
+      }).then(() => window.dispatchEvent(new CustomEvent('lsp-status-update'))).catch(() => {});
+    };
+    window.addEventListener('jetide:backend-up', onUp);
+    return () => window.removeEventListener('jetide:backend-up', onUp);
+  }, [workspacePath, refreshTree, refreshGit, refreshRunConfigs]);
+
+  // ---------------------------------------------------------------------------
+  // EVENT-DRIVEN GIT SYNC - zero background polling, zero idle CPU
+  //   * window focus : resync when the user comes back from a terminal/Git tool
+  //                    (exactly what IntelliJ & VS Code do)
+  //   * terminal exit: a shell command may have touched files (git, npm, mvn, ...)
+  //   Both are single-shot status refreshes; history/branches refresh on demand.
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (!workspacePath) return;
+
+        // Debounced: a burst of terminal commands used to trigger N full reloads of every open tab.
+    let focusTimer: any = null;
+    const handleFocus = () => {
+      clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => {
+        refreshGit({ statusOnly: true });
+        refreshTree();
+        fetch('/api/lsp/workspace-changed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workspacePath }),
+        }).catch(() => {});
+        // never touch dirty tabs: autosave would clobber the new disk content
+        const clean = tabsRef.current
+          .filter(t => !tabStore.isModified(t.id) && !autoSaveTimers.current.has(t.id))
+          .map(t => t.path);
+        if (clean.length) void reloadTabsFromDisk(clean);
+      }, 250);   // also picks up files changed outside the IDE
+    };
+
+    let repoTimer: any = null;
+    const handleExternalRepoChange = () => {
+      clearTimeout(repoTimer);
+      repoTimer = setTimeout(() => {
+        refreshGit({ statusOnly: true });
+        refreshTree();
+        // tell the language servers that manifests / lockfiles / disk-owned buffers may have changed (npm install, git pull, mvn ...)
+        fetch('/api/lsp/workspace-changed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workspacePath }),
+        }).catch(() => {});
+        // never touch dirty tabs: autosave would clobber the new disk content
+        const clean = tabsRef.current
+          .filter(t => !tabStore.isModified(t.id) && !autoSaveTimers.current.has(t.id))
+          .map(t => t.path);
+        if (clean.length) void reloadTabsFromDisk(clean);
+      }, 400);
+    };
+
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('jetide:git-refresh', handleExternalRepoChange as EventListener);
+    return () => {
+      clearTimeout(focusTimer);
+      clearTimeout(repoTimer);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('jetide:git-refresh', handleExternalRepoChange as EventListener);
+    };
+  }, [workspacePath, refreshGit, refreshTree]);
+
+  // Setup WebSocket connection for runner output
+  useEffect(() => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/runner`;
+    const MAX_CHUNKS = 4000;
+    let ws: WebSocket | null = null;
+    let retry: any = null;
+    let flushTimer: any = null;
+    let disposed = false;
+    let attempt = 0;
+    let queue: ActiveRunState['output'] = [];
+
+    const flush = () => {
+      flushTimer = null;
+      if (!queue.length) return;
+      const batch = queue;
+      queue = [];
+      setRunState(prev => ({ ...prev, output: [...prev.output, ...batch].slice(-MAX_CHUNKS) }));
+    };
+    const enqueue = (e: ActiveRunState['output'][number]) => {
+      queue.push(e);
+      if (!flushTimer) flushTimer = setTimeout(flush, 150);
+    };
+
+    const connect = async () => {
+      if (disposed) return;
+      await whenVisible();
+      if (disposed) return;
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => { attempt = 0; };
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'start') {
+            flush();
+            const line = `> ${msg.command} ${(msg.args || []).join(' ')}\n`;
+            setRunState(prev => ({
+              ...prev, isRunning: true, exitCode: null, duration: null,
+              config: msg.append && prev.config ? prev.config : { name: msg.name, command: msg.command, args: msg.args, cwd: msg.cwd || '' },
+              output: msg.append ? [...prev.output, { type: 'system', text: `\n[${msg.name}] ${line}` }] : [{ type: 'system', text: line }],
+            }));
+            setActiveBottomTab('run');
+            setBottomWindowOpen(true);
+          } else if (msg.type === 'state') {
+            if (!msg.running) setRunState(prev => (prev.isRunning ? { ...prev, isRunning: false } : prev));   // backend restarted: nothing runs any more
+          } else if (msg.type === 'stdout' || msg.type === 'stderr') {
+            enqueue({ type: msg.type, text: msg.data });
+          } else if (msg.type === 'exit') {
+            flush();
+            setRunState(prev => ({
+              ...prev, isRunning: (msg.remaining ?? 0) > 0, exitCode: msg.code, duration: msg.duration,
+              output: [...prev.output, { type: 'system', text: `\n${msg.name ? `[${msg.name}] ` : ''}Process finished with exit code ${msg.code}${msg.duration ? ` in ${msg.duration}s` : ''}\n` }],
+            }));
+          }
+        } catch {}
+      };
+      ws.onclose = () => { if (!disposed) retry = setTimeout(connect, backoff(attempt++)); };
+      ws.onerror = () => ws?.close();
+    };
+    connect();
+
+    return () => {
+      disposed = true;
+      if (retry) clearTimeout(retry);
+      if (flushTimer) clearTimeout(flushTimer);
+      ws?.close();
+    };
+  }, []);
+
+
+
+  const [isSplit, setIsSplit] = useState<boolean>(false);
+  const [splitTabId, setSplitTabIdState] = useState<string | null>(null);
+
+  const toggleSplitView = () => {
+    if (!isSplit) {
+      if (!splitTabId) {
+        const other = tabsRef.current.find(t => t.id !== activeTabId);
+        setSplitTabIdState(other ? other.id : activeTabId);
+      }
+      setIsSplit(true);
+    } else {
+      setIsSplit(false);
+    }
+  };
+
+  const closeSplitView = () => {
+    setIsSplit(false);
+    setSplitTabIdState(null);
+  };
+
+  const setSplitTabId = (id: string | null) => {
+    setSplitTabIdState(id);
+  };
+
+  const splitTab = tabs.find(t => t.id === splitTabId) || activeTab;
+
+  const normPath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+  const rehydratingRef = React.useRef(false);
+  const rehydrateSeq = React.useRef(0);
+
+  // Rehydrate tabs from localStorage when workspace changes or on mount
+  useEffect(() => {
+    if (!workspacePath) {
+      setTabs([]);
+      setActiveTabId(null);
+      return;
+    }
+
+    const storageKey = `jetide_tabs_${workspacePath.replace(/\\/g, '/').toLowerCase()}`;
+    const activeKey = `jetide_active_tab_${workspacePath.replace(/\\/g, '/').toLowerCase()}`;
+
+    const seq = ++rehydrateSeq.current;
+    rehydratingRef.current = false;
+    try {
+      const savedTabsRaw = localStorage.getItem(storageKey);
+      const savedActive = localStorage.getItem(activeKey);
+      if (savedTabsRaw) {
+        const savedList: Array<{ path: string; name: string }> = JSON.parse(savedTabsRaw);
+        if (Array.isArray(savedList) && savedList.length > 0) {
+          rehydratingRef.current = true;
+          Promise.all(
+            savedList.map(async item => {
+              if (IMAGE_EXT.test(item.path) || IMAGE_EXT.test(item.name)) {
+                return { id: item.path, path: item.path, name: item.name, language: 'image', isReadOnly: true, isImage: true } as TabItem;
+              }
+              try {
+                await waitForBackend();
+                await ensureGranted(workspacePath);
+                const res = await fetch(`/api/fs/read?path=${encodeURIComponent(item.path)}`);
+                const data = await res.json();
+                if (data.success) {
+                  tabStore.setContent(item.path, data.content, false);
+                  noteMtime(item.path, data.mtimeMs);
+                  return { id: item.path, path: item.path, name: item.name, language: detectLanguage(item.name), encoding: data.encoding, bom: data.bom, ...classifyFile(item.path) } as TabItem;
+                }
+              } catch {}
+              return null;
+            })
+          ).then(loaded => {
+            if (seq === rehydrateSeq.current) rehydratingRef.current = false;
+            const valid = loaded.filter(Boolean) as TabItem[];
+            if (workspaceRef.current !== workspacePath) { tabStore.remove(valid.map((t) => t.id)); return; }   // user already switched to another project
