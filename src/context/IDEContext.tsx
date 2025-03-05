@@ -798,3 +798,403 @@ export const IDEProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (seq === rehydrateSeq.current) rehydratingRef.current = false;
             const valid = loaded.filter(Boolean) as TabItem[];
             if (workspaceRef.current !== workspacePath) { tabStore.remove(valid.map((t) => t.id)); return; }   // user already switched to another project
+            if (valid.length > 0) {
+              setTabs(valid);
+              if (savedActive && valid.some(t => t.id === savedActive)) {
+                setActiveTabId(savedActive);
+              } else {
+                setActiveTabId(valid[0].id);
+              }
+            }
+          });
+        }
+      }
+    } catch {}
+  }, [workspacePath]);
+
+  // Persist open tabs only when the set/names of tabs change (not on every keystroke)
+  const tabsKey = tabs.map(t => `${t.path}\u0000${t.name}`).join('\u0001');
+  useEffect(() => {
+    if (!workspacePath) return;
+    const storageKey = `jetide_tabs_${workspacePath.replace(/\\/g, '/').toLowerCase()}`;
+    const activeKey = `jetide_active_tab_${workspacePath.replace(/\\/g, '/').toLowerCase()}`;
+    if (rehydratingRef.current && tabs.length === 0) return;      // don't overwrite the saved list with [] mid-restore
+    const listToSave = tabs.map(t => ({ path: t.path, name: t.name }));
+    localStorage.setItem(storageKey, JSON.stringify(listToSave));
+    localStorage.setItem(activeKey, activeTabId || '');
+  }, [tabsKey, activeTabId, workspacePath]);
+
+  // Open File (Normalized path to prevent duplicate tabs)
+  const openFile = async (
+    filePath: string,
+    name: string,
+    options?: { isReadOnly?: boolean; isDecompiled?: boolean; decompiledBanner?: string }
+  ) => {
+    const targetNorm = normPath(filePath);
+    pushRecentFile(workspaceRef.current, filePath, name);
+    recordNav(filePath, name, 1);
+    const existing = tabsRef.current.find(t => normPath(t.path) === targetNorm);
+    if (existing) {
+      setActiveTabId(existing.id);
+      return;
+    }
+
+    const isImg = IMAGE_EXT.test(filePath) || IMAGE_EXT.test(name);
+    if (isImg) {
+      const newTab: TabItem = {
+        id: filePath,
+        path: filePath,
+        name,
+        language: 'image',
+        isReadOnly: true,
+        isImage: true,
+      };
+      setTabs(prev => {
+        if (prev.some(t => normPath(t.path) === targetNorm)) return prev;
+        return [...prev, newTab];
+      });
+      setActiveTabId(newTab.id);
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/fs/read?path=${encodeURIComponent(filePath)}`);
+      const data = await res.json();
+      if (!data.success) {
+        setGitNotification(`Cannot open ${name}: ${data.error || 'unreadable file'}`);
+        setTimeout(() => setGitNotification(null), 4000);
+        return;
+      }
+      const content: string = data.content;
+      noteMtime(filePath, data.mtimeMs);
+
+      const { isDecompiled: isDecomp, isReadOnly, decompiledBanner } = classifyFile(filePath, options);
+
+      tabStore.setContent(filePath, content, false);
+      const newTab: TabItem = {
+        id: filePath,
+        path: filePath,
+        name,
+        language: detectLanguage(name),
+        isReadOnly,
+        isDecompiled: isDecomp,
+        decompiledBanner,
+        encoding: data.encoding,
+        bom: data.bom,
+        javaKind: name.endsWith('.java') ? javaKindOfText(name, content) : undefined,
+      };
+
+      setTabs(prev => {
+        if (prev.some(t => normPath(t.path) === targetNorm)) {
+          return prev;
+        }
+        return [...prev, newTab];
+      });
+      setActiveTabId(newTab.id);
+    } catch (e) {
+      console.error('Failed to open file', e);
+    }
+  };
+
+  // Unified Native Folder Picker (Electron Native Dialog with Backend/PowerShell Fallback)
+  const pickFolder = useCallback(async (): Promise<string | null> => {
+    // The OpenFolderModal (hosted in App.tsx) opens the folder itself.
+    window.dispatchEvent(new CustomEvent('jetide:open-folder-dialog'));
+    return null;
+  }, []);
+
+  // Unified Native File Picker (Electron Native Dialog with Backend/PowerShell Fallback)
+  const pickFile = useCallback(async (): Promise<string | null> => {
+    try {
+      let selected: string | null = null;
+      if ((window as any).electronAPI?.openFile) {
+        selected = await (window as any).electronAPI.openFile(workspacePath);
+        if (selected) {
+          fetch('/api/fs/grant', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: selected }),
+          }).catch(() => {});
+        }
+      } else {
+        const res = await fetch('/api/fs/pick-file');
+        const data = await res.json();
+        if (data.success && data.path) selected = data.path;
+      }
+      if (selected) {
+        const fileName = selected.split(/[\\/]/).pop() || 'file';
+        await openFile(selected, fileName);
+        return selected;
+      }
+    } catch (e) {
+      console.error('Failed to pick file', e);
+    }
+    return null;
+  }, [workspacePath, openFile]);
+
+  /** Guarded write: if the file changed on disk meanwhile, ask instead of silently overwriting. */
+  const writeTab = async (tab: TabItem, content: string): Promise<boolean> => {
+    let r = await safeWrite(tab.path, content, false, { encoding: tab.encoding, bom: tab.bom });
+    if (r === 'conflict') {
+      if (window.confirm(`'${tab.name}' was changed on disk since you opened it.\n\nOK = overwrite the disk version with your editor content\nCancel = discard your edits and reload from disk`)) {
+        r = await safeWrite(tab.path, content, true, { encoding: tab.encoding, bom: tab.bom });
+      } else {
+        await reloadTabsFromDisk([tab.path]);
+        return false;
+      }
+    }
+    if (r === 'error') flash(`✗ Could not save ${tab.name} (see the backend log)`);
+    if (r === 'ok' && /\.java$/i.test(tab.path)) debugClient.hotReplace();
+    // our own writes are filtered out of the file watcher, so ignore-rule edits need an explicit full status refresh (incl. --ignored)
+    if (r === 'ok' && /(^|[\\/])\.gitignore$/.test(tab.path)) void refreshGit();
+    return r === 'ok';
+  };
+
+  /** Writes any pending debounced autosave right now (used before close / replace-in-files). */
+  const flushAutoSaves = async (onlyIds?: string[]) => {
+    const ids = onlyIds ?? Array.from(autoSaveTimers.current.keys());
+    await Promise.all(ids.map(async (id) => {
+      const timer = autoSaveTimers.current.get(id);
+      if (!timer) return;
+      clearTimeout(timer);
+      autoSaveTimers.current.delete(id);
+      const t = tabsRef.current.find(x => x.id === id);
+      if (!t || t.isReadOnly) return;
+      try {
+        const content = tabStore.getContent(t.id);
+        if (await writeTab(t, content)) tabStore.markSavedIf(t.id, content);
+      } catch {}
+    }));
+  };
+
+  const closeTabs = (ids: string[]) => {
+    const dirty = tabsRef.current.filter((t) => ids.includes(t.id) && !t.isReadOnly && tabStore.isModified(t.id) && !autoSaveTimers.current.has(t.id));
+    if (dirty.length) {
+      const names = dirty.map((t) => t.name).join(', ');
+      if (window.confirm(`Save changes to ${names} before closing?\n\nOK = save and close\nCancel = more options`)) {
+        void Promise.all(dirty.map((t) => saveFile(t.id))).then(() => closeTabsNow(ids));
+        return;
+      }
+      if (!window.confirm(`Discard the unsaved changes in ${names}?`)) return;
+    }
+    closeTabsNow(ids);
+  };
+  const closedTabsRef = React.useRef<string[]>([]);
+
+  const closeTabsNow = (ids: string[]) => {
+    const idSet = new Set(ids);
+    const closing = tabsRef.current.filter(t => idSet.has(t.id)).map(t => t.path);
+    for (const p of closing) {
+      if (p && !closedTabsRef.current.includes(p)) closedTabsRef.current.push(p);
+    }
+    if (closedTabsRef.current.length > 50) closedTabsRef.current = closedTabsRef.current.slice(-50);
+    void flushAutoSaves(ids).then(() => new Promise<void>((r) => setTimeout(r, 0))).then(() => {   // let React commit the tab list first
+      // (skip ids that were re-opened while the flush was running)
+      tabStore.remove(ids.filter((id) => !tabsRef.current.some((t) => t.id === id)));
+      for (const p of closing) {
+        fetch('/api/lsp/close', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filePath: p }),
+        }).catch(() => {});
+      }
+    });
+    const remaining = tabsRef.current.filter(t => !idSet.has(t.id));
+    setTabs(prev => prev.filter(t => !idSet.has(t.id)));
+    setActiveTabId(cur => (cur && !idSet.has(cur) ? cur : (remaining.at(-1)?.id ?? null)));
+    if (splitTabId && idSet.has(splitTabId)) {
+      setSplitTabIdState(null);
+      setIsSplit(false);
+    }
+  };
+  const closeTab = (tabId: string) => closeTabs([tabId]);
+
+  const reopenClosedTab = async () => {
+    while (closedTabsRef.current.length > 0) {
+      const lastPath = closedTabsRef.current.pop();
+      if (!lastPath) continue;
+      if (!tabsRef.current.some((t) => t.path === lastPath)) {
+        const name = lastPath.split(/[\\/]/).pop() || lastPath;
+        await openFile(lastPath, name);
+        return;
+      }
+    }
+  };
+
+  const newScratch = async () => {
+    try {
+      const res = await fetch('/api/fs/scratch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ext: '.txt' }),
+      });
+      const d = await res.json();
+      if (d?.success && d.path) {
+        await openFile(d.path, d.name || 'scratch.txt');
+      }
+    } catch {}
+  };
+
+  /** File/folder renamed on disk: re-point open tabs so autosave never recreates the old path. */
+  const handlePathRenamed = (oldPath: string, newPath: string) => {
+    const o = normPath(oldPath);
+    const remap = (id: string) => {
+      const p = normPath(id);
+      return p === o || p.startsWith(o + '/') ? newPath + id.slice(oldPath.length) : id;
+    };
+    for (const t of tabsRef.current) {
+      const np = remap(t.path);
+      if (np !== t.path) tabStore.rename(t.id, np);
+    }
+    setTabs(prev => prev.map(t => {
+      const np = remap(t.path);
+      return np === t.path ? t : { ...t, id: np, path: np, name: np.split(/[\\/]/).pop() || t.name };
+    }));
+    setActiveTabId(cur => (cur ? remap(cur) : cur));
+    setSplitTabIdState(cur => (cur ? remap(cur) : cur));
+  };
+
+  /** Re-read open tabs from disk (after replace-in-files, git operations...). */
+  const reloadTabsFromDisk = async (paths?: string[]) => {
+    const wanted = paths ? new Set(paths.map(normPath)) : null;
+    const targets = tabsRef.current.filter((t) => !wanted || wanted.has(normPath(t.path)));
+    if (!targets.length) return;
+    // one cheap stat call instead of N full file downloads: only tabs whose mtime really changed are re-read
+    let changed: Set<string> | null = null;
+    try {
+      const m = await (await fetch('/api/fs/mtimes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: targets.map((t) => t.path) }),
+      })).json();
+      if (m.success) changed = new Set(targets.filter((t) => knownMtime(t.path) !== m.mtimes[t.path]).map((t) => t.path));
+    } catch {}
+    for (const t of targets) {
+      if (changed && !changed.has(t.path)) continue;
+      try {
+        const d = await (await fetch(`/api/fs/read?path=${encodeURIComponent(t.path)}`)).json();
+        if (!d.success) continue;
+        noteMtime(t.path, d.mtimeMs);
+        if (d.content === tabStore.getContent(t.id)) continue;
+        const timer = autoSaveTimers.current.get(t.id);
+        if (timer) { clearTimeout(timer); autoSaveTimers.current.delete(t.id); }
+        tabStore.setContent(t.id, d.content, false);
+        window.dispatchEvent(new CustomEvent('jetide:reload-tab', { detail: { path: t.path, content: d.content } }));
+      } catch {}
+    }
+  };
+
+  /** 'reload' = the file is really in this encoding (re-decode it); 'convert' = rewrite the file in this encoding. */
+  const setTabEncoding = async (tabId: string, encoding: string, mode: 'reload' | 'convert') => {
+    const tab = tabsRef.current.find((t) => t.id === tabId);
+    if (!tab || tab.isReadOnly) return;
+    if (mode === 'convert') {
+      await flushAutoSaves([tabId]);
+      if (!window.confirm(`Convert '${tab.name}' to ${encoding} and save it now?`)) return;
+      const content = tabStore.getContent(tabId);
+      const r = await safeWrite(tab.path, content, true, { encoding, bom: tab.bom });
+      if (r === 'ok') {
+        tabStore.markSavedIf(tabId, content);
+        setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, encoding } : t)));
+        flash(`Saved '${tab.name}' as ${encoding}`);
+      } else flash(`✗ Could not save as ${encoding} (some characters may not be representable)`);
+      return;
+    }
+    if (tabStore.isModified(tabId) && !window.confirm('Discard unsaved edits and reload the file from disk with this encoding?')) return;
+    try {
+      const d = await (await fetch(`/api/fs/read?path=${encodeURIComponent(tab.path)}&encoding=${encodeURIComponent(encoding)}`)).json();
+      if (!d.success) { flash(`✗ ${d.error || 'Cannot reload with this encoding'}`); return; }
+      noteMtime(tab.path, d.mtimeMs);
+      const timer = autoSaveTimers.current.get(tabId);
+      if (timer) { clearTimeout(timer); autoSaveTimers.current.delete(tabId); }
+      tabStore.setContent(tabId, d.content, false);
+      window.dispatchEvent(new CustomEvent('jetide:reload-tab', { detail: { path: tab.path, content: d.content } }));
+      setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, encoding: d.encoding, bom: d.bom } : t)));
+    } catch (e: any) { flash(`✗ ${e.message}`); }
+  };
+
+  // Permanently delete file or directory and immediately close any open tabs
+  const deleteFileAndTabs = async (targetPath: string) => {
+    if (!targetPath) return;
+    try {
+      const normTarget = normPath(targetPath);
+      for (const t of tabsRef.current) {
+        const p = normPath(t.path);
+        if (p === normTarget || p.startsWith(normTarget + '/')) {
+          const timer = autoSaveTimers.current.get(t.id);
+          if (timer) clearTimeout(timer);
+          autoSaveTimers.current.delete(t.id);
+        }
+      }
+      const res = await fetch('/api/fs/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetPath }),
+      });
+      const del = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
+      if (!del.success) { flash(`✗ ${del.error || 'Delete failed'}`); return; }     // nothing was deleted: keep the tabs
+
+      const inTarget = (id: string) => { const p = normPath(id); return p === normTarget || p.startsWith(normTarget + '/'); };
+      const doomed = tabsRef.current.filter((t) => inTarget(t.path)).map((t) => t.id);
+      tabStore.remove(doomed);
+      const remaining = tabsRef.current.filter((t) => !inTarget(t.path));
+      setTabs(remaining);
+      setActiveTabId((cur) => (cur && !inTarget(cur) ? cur : remaining.at(-1)?.id ?? null));
+      if (splitTabId && inTarget(splitTabId)) { setSplitTabIdState(null); setIsSplit(false); }
+      for (const t of tabsRef.current) if (inTarget(t.path)) {
+        fetch('/api/lsp/close', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filePath: t.path }) }).catch(() => {});
+      }
+
+      await refreshTree();
+      await refreshGit();
+    } catch (e) {
+      console.error('Failed to delete file and tabs', e);
+    }
+  };
+
+  // Save File (Immediate manual save)
+  const saveFile = async (tabId: string) => {
+    const existingTimer = autoSaveTimers.current.get(tabId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      autoSaveTimers.current.delete(tabId);
+    }
+
+    const tab = tabsRef.current.find(t => t.id === tabId);
+    if (!tab || tab.isReadOnly) return;
+
+    try {
+      const content = tabStore.getContent(tabId);
+      if (await writeTab(tab, content)) tabStore.markSavedIf(tabId, content);
+      // Immediately sync Git status on manual save (status only - branch list and
+      // history cannot change from writing a file).
+      refreshGit({ statusOnly: true });     // status only; tree/blame are refreshed by explicit repo changes
+    } catch (e) {
+      console.error('Failed to save file', e);
+    }
+  };
+
+  // Update Buffer Content (with debounced 800ms auto-save)
+  const updateTabContent = (tabId: string, content: string) => {
+    // Ignores the echo of a programmatic setValue (disk reload / EOL switch), which used to mark the tab dirty and re-save it.
+    if (tabStore.getContent(tabId) === content) return;
+    tabStore.setContent(tabId, content, true);
+
+    const existingTimer = autoSaveTimers.current.get(tabId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+
+    // A dev server (Vite/PostCSS) compiles every save: don't write a lone "@" or unbalanced braces to disk yet.
+    const tabLang = tabsRef.current.find(t => t.id === tabId)?.language;
+    const half = (tabLang === 'css' || tabLang === 'scss' || tabLang === 'less') &&
+      (/^\s*@[\w-]*\s*$/m.test(content) || (content.match(/\{/g)?.length ?? 0) !== (content.match(/\}/g)?.length ?? 0));
+    const auto = readAutoSave();
+    if (auto.mode !== 'afterDelay') return;                    // 'off' / 'onFocusLoss': Ctrl+S or window blur saves
+    const saveDelay = half ? Math.max(4000, auto.delay) : auto.delay;
+
+    const timer = setTimeout(async () => {
+      autoSaveTimers.current.delete(tabId);
+      const currentTab = tabsRef.current.find(t => t.id === tabId);
+      if (!currentTab) return;               // tab closed / deleted / renamed meanwhile - never recreate the file
+      try {
+        if (await writeTab(currentTab, content)) tabStore.markSavedIf(tabId, content);   // only clears the dirty dot if nothing was typed during the write
