@@ -1198,3 +1198,403 @@ export const IDEProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!currentTab) return;               // tab closed / deleted / renamed meanwhile - never recreate the file
       try {
         if (await writeTab(currentTab, content)) tabStore.markSavedIf(tabId, content);   // only clears the dirty dot if nothing was typed during the write
+        // Automatically sync Git status on auto-save (debounced)
+        debouncedRefreshGitStatus();
+      } catch (e) {
+        console.error('Auto-save error', e);
+      }
+    }, saveDelay);
+
+    autoSaveTimers.current.set(tabId, timer);
+  };
+
+  useEffect(() => {
+    const onBlur = () => {
+      if (readAutoSave().mode !== 'onFocusLoss') return;
+      for (const t of tabsRef.current) if (!t.isReadOnly && tabStore.isModified(t.id)) void saveFile(t.id);
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [workspacePath]);
+
+  const journalReady = React.useRef(false);
+
+  // Recovery / Hot-exit: check journal on workspace load
+  useEffect(() => {
+    if (!workspacePath) {
+      journalReady.current = false;
+      return;
+    }
+    journalReady.current = false;
+    let cancelled = false;
+    listRecovery(workspacePath).then((items) => {
+      if (cancelled) return;
+      if (items && items.length > 0) {
+        const names = items.map((i) => i.name || i.path.split(/[\\/]/).pop() || 'file').join(', ');
+        if (window.confirm(`JetIDE found recovered unsaved edits from an unexpected shutdown for:\n${names}\n\nRestore them?`)) {
+          for (const item of items) {
+            tabStore.setContent(item.path, item.content, true);
+            const name = item.name || item.path.split(/[\\/]/).pop() || 'file';
+            void openFile(item.path, name);
+          }
+        }
+        void clearRecovery(workspacePath);
+      }
+      journalReady.current = true;
+    }).catch(() => {
+      if (!cancelled) journalReady.current = true;
+    });
+    return () => { cancelled = true; };
+  }, [workspacePath]);
+
+  // Periodic recovery journal sync (every 3s) + unload/visibility flush
+  useEffect(() => {
+    if (!workspacePath) return;
+    let last = new Map<string, string>();       // what the backend journal already holds
+    const unchanged = (d: Array<{ path: string; content: string }>) =>
+      d.length === last.size && d.every((x) => last.get(x.path) === x.content);   // same string object => O(1)
+    const syncJournal = () => {
+      if (!journalReady.current) return;
+      const dirty = tabsRef.current
+        .filter((t) => !t.isReadOnly && tabStore.isModified(t.id))
+        .map((t) => ({ path: t.path, content: tabStore.getContent(t.id) }));
+      if (unchanged(dirty)) return;             // nothing new: no POST, no disk write
+      last = new Map(dirty.map((x) => [x.path, x.content]));
+      if (dirty.length > 0) void saveRecovery(workspacePath, dirty);
+      else void clearRecovery(workspacePath);
+    };
+
+    const interval = setInterval(syncJournal, 3000);
+    const onVisibilityOrUnload = () => {
+      if (!journalReady.current) return;
+      const dirty = tabsRef.current
+        .filter((t) => !t.isReadOnly && tabStore.isModified(t.id))
+        .map((t) => ({ path: t.path, content: tabStore.getContent(t.id) }));
+      if (unchanged(dirty)) return;
+      if (dirty.length > 0) {
+        if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
+          const blob = new Blob([JSON.stringify({ workspace: workspacePath, files: dirty })], { type: 'application/json' });
+          navigator.sendBeacon('/api/recovery/save', blob);
+        } else {
+          void saveRecovery(workspacePath, dirty);
+        }
+      } else {
+        if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
+          const blob = new Blob([JSON.stringify({ workspace: workspacePath })], { type: 'application/json' });
+          navigator.sendBeacon('/api/recovery/clear', blob);
+        } else {
+          void clearRecovery(workspacePath);
+        }
+      }
+    };
+
+    window.addEventListener('visibilitychange', onVisibilityOrUnload);
+    window.addEventListener('beforeunload', onVisibilityOrUnload);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('visibilitychange', onVisibilityOrUnload);
+      window.removeEventListener('beforeunload', onVisibilityOrUnload);
+    };
+  }, [workspacePath]);
+
+  const flash = notificationStore.notify;
+  const notifyRepoChanged = () => window.dispatchEvent(new CustomEvent('jetide:git-refresh'));
+
+  // This window tells the backend which project it shows (language servers of other windows survive a project switch)
+  useEffect(() => {
+    const send = () => {
+      fetch('/api/session', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ windowId: windowId(), workspace: workspacePath }),
+      }).catch(() => {});
+    };
+    send();
+    const id = setInterval(send, 20_000);                       // the backend forgets windows silent for 30 s
+    window.addEventListener('jetide:backend-up', send);
+    return () => { clearInterval(id); window.removeEventListener('jetide:backend-up', send); };
+  }, [workspacePath]);
+
+  // Backend messages that used to be dropped on the floor
+  useEffect(() => {
+    const onNotice = (e: Event) => {
+      const n = (e as CustomEvent).detail?.notice;
+      if (n?.message) flash(`${n.level === 'error' ? '✗ ' : ''}${n.message}`, n.level === 'error' ? 10_000 : 6000);
+    };
+    window.addEventListener('jetide:notice', onNotice);
+    return () => window.removeEventListener('jetide:notice', onNotice);
+  }, []);
+
+  // The workspace watcher: refresh the tree / git status and reload CLEAN open tabs that changed on disk
+  useEffect(() => {
+    if (!workspacePath) return;
+    let t: any;
+    const root = normPath(workspacePath).replace(/\/+$/, '') + '/';
+    const on = (e: Event) => {
+      const d = (e as CustomEvent).detail || {};
+      const changes: Array<{ path: string; type: number }> = Array.isArray(d.changes) ? d.changes : [];
+      if (changes.some((c) => c.path.endsWith('.gitignore'))) {
+        void refreshTree();
+        void refreshGit();
+        return;
+      }
+      const mine = changes.filter((c) => (normPath(c.path) + '/').startsWith(root));
+      if (!mine.length && !d.repo) return;                      // another window's project
+      clearTimeout(t);
+      t = setTimeout(() => {
+        void refreshTree();
+        void refreshGit({ statusOnly: true });
+        const changed = new Set(mine.filter((c) => c.type !== 3).map((c) => normPath(c.path)));
+        const clean = tabsRef.current
+          .filter((tb) => changed.has(normPath(tb.path)) && !tabStore.isModified(tb.id) && !autoSaveTimers.current.has(tb.id))
+          .map((tb) => tb.path);
+        if (clean.length) void reloadTabsFromDisk(clean);
+      }, 400);
+    };
+    window.addEventListener('jetide:fs-change', on);
+    return () => { clearTimeout(t); window.removeEventListener('jetide:fs-change', on); };
+  }, [workspacePath, refreshTree, refreshGit]);
+
+  // Background fetch every 5 minutes so the ahead/behind badges stay true. Never prompts for credentials.
+  const hasUpstream = !!gitStatus?.upstream;
+  useEffect(() => {
+    if (!workspacePath || !gitStatus?.isGit || !hasUpstream) return;
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      fetch(`/api/git/fetch?path=${encodeURIComponent(workspacePath)}&background=1`)
+        .then(() => refreshGit({ statusOnly: true }))
+        .catch(() => {});
+    }, 5 * 60_000);
+    return () => clearInterval(id);
+  }, [workspacePath, gitStatus?.isGit, hasUpstream, refreshGit]);
+
+  // Closing the window with unsaved edits (browser only: Electron's close is handled by its main process)
+  useEffect(() => {
+    if ((window as any).electronAPI) return;
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (tabsRef.current.some((t) => !t.isReadOnly && tabStore.isModified(t.id))) { e.preventDefault(); e.returnValue = ''; }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, []);
+
+  /** Runs a git request, shows the toast and returns true on success. The body is read ONCE here; callers never touch the Response. */
+  const gitRun = async (label: string, request: () => Promise<Response>, okMsg: string, opts: { repoChanged?: boolean } = {}): Promise<boolean> => {
+    setGitNotification(label);
+    let ok = false;
+    const op = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+    gitProgress.start(op);
+    try {
+      setCurrentOp(op);                 // the fetch wrapper reads it synchronously and sends it as X-JetIDE-Op
+      const pending = request();
+      takeCurrentOp();                  // a request that made no /api call must not leak its id into the next one
+      const res = await pending;
+      const raw = await res.text();
+      let data: any;
+      try { data = JSON.parse(raw); } catch { data = { success: false, output: res.ok ? raw : `HTTP ${res.status}` }; }
+      const lines = String(data.output || data.error || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
+      let last = lines.pop() || '';
+      if (/^Hint:/.test(last) && lines.length) last = `${lines.pop()} \u2014 ${last}`;   // "<error> - Hint: <what to do>"
+      ok = data.success !== false;
+      flash(ok ? (last || okMsg) : `✗ ${last || 'Git command failed'}`);
+      await refreshGit();
+      if (opts.repoChanged) notifyRepoChanged();       // a conflicted merge / rebase also rewrites files on disk
+    } catch (e: any) {
+      flash(`✗ ${e.message}`);
+    } finally {
+      gitProgress.clear();
+    }
+    return ok;
+  };
+  const gitAction = async (...a: Parameters<typeof gitRun>): Promise<void> => { await gitRun(...a); };
+
+  const pull = () => gitAction('Pulling...', () => fetch(`/api/git/pull?path=${encodeURIComponent(workspacePath)}`), 'Pulled', { repoChanged: true });
+  const push = requestPush;
+  const pushNow = (o: { repo?: string; remote?: string; branch?: string; force?: boolean; tags?: '' | 'all' | 'current' | boolean; hooks?: boolean } = {}) => {
+    const q = new URLSearchParams({ path: o.repo || workspacePath });
+    if (o.remote) q.set('remote', o.remote);
+    if (o.branch) q.set('branch', o.branch);
+    if (o.force) q.set('force', '1');
+    if (o.tags) q.set('tags', o.tags === true ? 'current' : o.tags);
+    if (o.hooks === false) q.set('hooks', '0');
+    const name = o.repo ? (o.repo.split(/[\\/]/).filter(Boolean).pop() || '') : '';
+    return gitAction(`Pushing${name ? ' ' + name : ''}...`, () => fetch(`/api/git/push?${q.toString()}`), `Pushed${name ? ' ' + name : ''}`);
+  };
+  const commitChanges = async (message: string, amend = false, files?: string[]): Promise<boolean> => {
+    await flushAutoSaves();
+    return gitRun('Committing...', () => fetch('/api/git/commit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath, message, amend, files: files ?? [] }),
+    }), 'Committed', { repoChanged: true });
+  };
+  const checkoutBranch = (branch: string) =>
+    gitAction(`Checking out ${branch}...`, () => fetch('/api/git/checkout', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath, branch }),
+    }), `Switched to ${branch}`, { repoChanged: true });
+  const createBranch = (branchName: string) =>
+    gitAction(`Creating branch ${branchName}...`, () => fetch('/api/git/create-branch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath, branchName, checkout: true }),
+    }), `Created & checked out ${branchName}`, { repoChanged: true });
+  const deleteBranch = (branchName: string, force = false) =>
+    gitAction(`Deleting branch ${branchName}...`, () => fetch('/api/git/delete-branch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath, branchName, force }),
+    }), `Deleted ${branchName}`);
+  const checkoutRemoteBranch = (remoteBranch: string) =>
+    gitAction(`Checking out ${remoteBranch}...`, () => fetch('/api/git/checkout', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath, branch: remoteBranch, createFromRemote: true }),
+    }), `Switched to ${remoteBranch}`, { repoChanged: true });
+  const setTabLanguage = (tabId: string, language: string) => {
+    setTabs(prev => prev.map(t => (t.id === tabId ? { ...t, language } : t)));
+  };
+  const mergeBranch = (targetBranch: string) =>
+    gitAction(`Merging ${targetBranch}...`, () => fetch('/api/git/merge', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath, targetBranch }),
+    }), `Merged ${targetBranch}`, { repoChanged: true });
+  const initGitRepo = () =>
+    gitAction('Initializing Git repository...', () => fetch('/api/git/init', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath }),
+    }), 'Git repository initialized', { repoChanged: true });
+  const addToVcs = (filePaths: string | string[]) => {
+    const files = Array.isArray(filePaths) ? filePaths : [filePaths];
+    return gitAction(`Adding ${files.length} file(s)...`, () => fetch('/api/git/add', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath, files }),
+    }), `Added ${files.length} file(s) to VCS`);
+  };
+
+  const rollbackFiles = async (filePaths: string[], deleteLocalCopies = false): Promise<boolean> => {
+    if (!filePaths || filePaths.length === 0) return true;
+    await flushAutoSaves();
+    const ok = await gitRun(`Rolling back ${filePaths.length} file(s)...`, () => fetch('/api/git/rollback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoPath: workspacePath, files: filePaths, deleteLocalCopies }),
+    }), `Rolled back ${filePaths.length} file(s)`, { repoChanged: true });
+    const root = gitStatus?.repoPath || workspacePath;
+    await reloadTabsFromDisk(filePaths.map((p) => (isAbsolute(p) ? p : joinPath(root, p))));
+    // tabs of files the rollback deleted (new files) would otherwise stay open and autosave would recreate them
+    try {
+      const m = await (await fetch('/api/fs/mtimes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: tabsRef.current.map((t) => t.path) }),
+      })).json();
+      const gone = tabsRef.current.filter((t) => m.mtimes?.[t.path] === null).map((t) => t.id);
+      if (gone.length) closeTabs(gone);
+    } catch {}
+    await refreshTree();
+    await refreshGit();
+    return ok;
+  };
+
+  // Universal Run Execution
+  const executeRun = async (targetFilePathOrConfig?: string | RunConfig) => {
+    await flushAutoSaves();            // the process reads the file from disk: write pending edits first
+
+    // Compound configuration: start every member (the first one replaces the running processes, the rest are appended)
+    const compoundTarget = typeof targetFilePathOrConfig === 'object' ? targetFilePathOrConfig
+      : targetFilePathOrConfig === undefined ? selectedRunConfig : null;
+    if (compoundTarget?.compound) {
+      const parts = compoundTarget.compound
+        .map((n) => availableRunConfigs.find((c) => c.name === n))
+        .filter((c): c is RunConfig => !!c && !c.compound);
+      if (!parts.length) { flash('✗ This compound configuration has no configurations selected'); return; }
+      for (let i = 0; i < parts.length; i++) {
+        await fetch('/api/run/execute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ config: parts[i], cwd: parts[i].cwd || workspacePath, append: i > 0 }),
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    let payload: any = {};
+    if (typeof targetFilePathOrConfig === 'string') {
+      payload = { filePath: targetFilePathOrConfig, cwd: workspacePath };
+    } else if (targetFilePathOrConfig && typeof targetFilePathOrConfig === 'object' && (targetFilePathOrConfig as RunConfig).command) {
+      payload = { config: targetFilePathOrConfig, cwd: (targetFilePathOrConfig as RunConfig).cwd || workspacePath };
+    } else if (selectedRunConfig) {
+      payload = { config: selectedRunConfig, cwd: selectedRunConfig.cwd || workspacePath };
+    } else if (activeTab?.path) {
+      payload = { filePath: activeTab.path, cwd: workspacePath };
+    } else {
+      setGitNotification('No run configuration or active file to run');
+      setTimeout(() => setGitNotification(null), 3000);
+      return;
+    }
+
+    try {
+      await fetch('/api/run/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch (e: any) {
+      console.error('Run execution error', e);
+    }
+  };
+
+  // Stop Run
+  const stopRun = async () => {
+    try {
+      await fetch('/api/run/stop', { method: 'POST' });
+    } catch (e) {
+      console.error('Failed to stop run', e);
+    }
+  };
+
+  const clearRunOutput = () => {
+    setRunState(prev => ({ ...prev, output: [] }));
+  };
+
+  return (
+    <IDEContext.Provider
+      value={{
+        workspacePath,
+        setWorkspacePath,
+        pickFolder,
+        pickFile,
+        workspaceTree,
+        refreshTree,
+        tabs,
+        activeTabId,
+        activeTab,
+        openFile,
+        closeTab,
+        closeTabs,
+        reopenClosedTab,
+        newScratch,
+        flushAutoSaves,
+        handlePathRenamed,
+        reloadTabsFromDisk,
+        deleteFileAndTabs,
+        saveFile,
+        updateTabContent,
+        activeToolWindow,
+        setActiveToolWindow,
+        bottomWindowOpen,
+        setBottomWindowOpen,
+        activeBottomTab,
+        setActiveBottomTab,
+        searchEverywhereOpen,
+        setSearchEverywhereOpen,
+        gitStatus,
+        gitBranches,
+        gitCommits,
+        refreshGit,
+        getGitFileStatus,
+        addToVcs,
+        rollbackFiles,
+        rollbackModalOpen,
+        rollbackInitialFiles,
+        openRollbackModal,
+        closeRollbackModal,
+        pull,
+        push,
+        pushNow,
+        commitChanges,
