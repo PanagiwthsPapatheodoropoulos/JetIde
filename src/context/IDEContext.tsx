@@ -1598,3 +1598,44 @@ export const IDEProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         push,
         pushNow,
         commitChanges,
+        checkoutBranch,
+        checkoutRemoteBranch,
+        createBranch,
+        deleteBranch,
+        mergeBranch,
+        // kept for backward compatibility; components should use useToast() / useNotificationState()
+        get gitNotification() { return notificationStore.get().toast; },
+        initGitRepo,
+        runGit: gitAction,
+        notify: flash,
+        get notifications() { return notificationStore.get().history; },
+        clearNotifications: notificationStore.clearHistory,
+        setTabLanguage,
+        setTabEncoding,
+        isSplit,
+        splitTabId,
+        splitTab,
+        toggleSplitView,
+        closeSplitView,
+        setSplitTabId,
+        executeRun,
+        stopRun,
+        clearRunOutput,
+        availableRunConfigs,
+        selectedRunConfig,
+        setSelectedRunConfig,
+        refreshRunConfigs,
+        setCursorPosition: cursorStore.set,
+      }}
+    >
+      <StoreSync />
+      {children}
+    </IDEContext.Provider>
+  );
+};
+
+export const useIDE = () => {
+  const context = useContext(IDEContext);
+  if (!context) throw new Error('useIDE must be used within an IDEProvider');
+  return context;
+};
