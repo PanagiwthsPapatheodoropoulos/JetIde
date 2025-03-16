@@ -398,3 +398,279 @@ function resolveDbTarget(id: string | undefined, target: string | undefined): st
     err.status = 409;
     err.needSecret = true;
     throw err;
+  }
+  return target || '';
+}
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = []; let row: string[] = []; let cur = ''; let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n') { row.push(cur.replace(/\r$/, '')); rows.push(row); row = []; cur = ''; }
+    else cur += c;
+  }
+  if (cur || row.length) { row.push(cur.replace(/\r$/, '')); rows.push(row); }
+  return rows;
+}
+function tabular(rows: string[][]): DbResult {
+  if (!rows.length) return { columns: [], rows: [], message: 'OK (no rows returned)' };
+  const [columns, ...rest] = rows;
+  return { columns, rows: rest.slice(0, ROW_CAP), truncated: rest.length > ROW_CAP };
+}
+
+async function sqliteQuery(file: string, sql: string, readOnly: boolean): Promise<DbResult> {
+  if (readOnly && !READ_RE.test(sql)) throw new Error('Read-only mode: only SELECT / PRAGMA / EXPLAIN statements are allowed (untick "read-only" to modify data).');
+  let mod: any = null;
+  try { const name = 'node:sqlite'; mod = await import(name); } catch {}
+  if (mod?.DatabaseSync) {
+    const db = new mod.DatabaseSync(file, readOnly ? { readOnly: true } : {});
+    try {
+      if (!READ_RE.test(sql)) {
+        db.exec(sql);                                 // full scripts, not just the first statement
+        const ch = db.prepare('SELECT changes() AS c').get() as any;
+        return { columns: [], rows: [], message: `OK, ${ch?.c ?? 0} row(s) affected` };
+      }
+      const stmt = db.prepare(sql);
+      if (READ_RE.test(sql)) {
+        const all: any[] = stmt.all();
+        const columns = all[0] ? Object.keys(all[0]) : (typeof stmt.columns === 'function' ? stmt.columns().map((c: any) => c.name) : []);
+        return { columns, rows: all.slice(0, ROW_CAP).map((r) => columns.map((c: string) => cell(r[c]))), truncated: all.length > ROW_CAP };
+      }
+      const info = stmt.run();
+      return { columns: [], rows: [], message: `OK, ${info.changes} row(s) affected` };
+    } finally { try { db.close(); } catch {} }
+  }
+  const cli = await resolveOnPathAsync('sqlite3');
+  if (!cli) throw new Error('No SQLite driver: use Node 22.5+ (node:sqlite) or install the sqlite3 CLI.');
+  const r = await exec(cli, [...(readOnly ? ['-readonly'] : []), '-json', file, sql], path.dirname(file), 60_000);
+  if (!r.ok) throw new Error(r.err.trim() || 'sqlite3 failed');
+  const arr: any[] = r.out.trim() ? JSON.parse(r.out) : [];
+  const columns = arr[0] ? Object.keys(arr[0]) : [];
+  return { columns, rows: arr.slice(0, ROW_CAP).map((x) => columns.map((c) => x[c])), truncated: arr.length > ROW_CAP, message: arr.length ? undefined : 'OK (no rows returned)' };
+}
+async function pgQuery(url: string, sql: string, readOnly: boolean): Promise<DbResult> {
+  const psql = await resolveOnPathAsync('psql');
+  if (!psql) throw new Error('psql was not found on PATH');
+  const u = new URL(url);
+  const pw = decodeURIComponent(u.password);
+  u.password = '';                                   // never put the password on the command line
+  const env: NodeJS.ProcessEnv = {};
+  if (pw) env.PGPASSWORD = pw;
+  if (readOnly) env.PGOPTIONS = '-c default_transaction_read_only=on';
+  const r = await exec(psql, ['-X', '-q', '--csv', '-v', 'ON_ERROR_STOP=1', '-c', sql, '--dbname', u.toString()], os.tmpdir(), 60_000, env);
+  if (!r.ok) throw new Error(r.err.trim() || 'psql failed');
+  return tabular(parseCsv(r.out.trim() ? r.out : ''));
+}
+async function mysqlQuery(target: string, sql: string, readOnly: boolean): Promise<DbResult> {
+  const cli = (await resolveOnPathAsync('mysql')) || (await resolveOnPathAsync('mariadb'));
+  if (!cli) throw new Error('mysql / mariadb client was not found on PATH');
+  const u = new URL(target.replace(/^mariadb:/i, 'mysql:'));
+  if (!/^[\w.-]+$/.test(u.hostname) || u.hostname.startsWith('-')) throw new Error('Invalid host');
+  const db = decodeURIComponent(u.pathname.replace(/^\//, ''));
+  const args = ['--batch', '--raw', '--default-character-set=utf8mb4', '-h', u.hostname, '-P', u.port || '3306', '-u', decodeURIComponent(u.username || 'root'), ...(db ? ['--database', db] : []), '-e', (readOnly ? 'SET SESSION TRANSACTION READ ONLY; ' : '') + sql];
+  const r = await exec(cli, args, os.tmpdir(), 60_000, u.password ? { MYSQL_PWD: decodeURIComponent(u.password) } : undefined);
+  if (!r.ok) throw new Error(r.err.trim() || 'mysql failed');
+  const un = (s: string) => s.replace(/\\(t|n|\\)/g, (_m, c) => (c === 't' ? '\t' : c === 'n' ? '\n' : '\\'));
+  return tabular(r.out.split(/\r?\n/).filter((l, i, a) => l || i < a.length - 1).filter(Boolean).map((l) => l.split('\t').map(un)));
+}
+async function runDb(engine: string, target: string, sql: string, readOnly: boolean, ctx: DevCtx): Promise<DbResult> {
+  if (typeof sql !== 'string' || !sql.trim()) throw new Error('Empty query');
+  if (engine !== 'sqlite') {
+    if (/^\s*(\\|system\b|source\b)/i.test(sql)) throw new Error('Client shell / meta commands are not allowed');
+    if (readOnly && (!READ_RE.test(sql) || /;\s*\S/.test(sql))) {
+      throw new Error('Read-only mode: a single SELECT / EXPLAIN / SHOW statement is allowed (untick "read-only" to modify data).');
+    }
+  }
+  if (engine === 'sqlite') {
+    const f = ctx.trust(target, 'open database');
+    if (!fs.existsSync(f)) throw new Error('Database file not found');
+    return sqliteQuery(f, sql, readOnly);
+  }
+  if (engine === 'postgres') { if (!/^postgres(ql)?:\/\//i.test(target)) throw new Error('Invalid PostgreSQL URL'); return pgQuery(target, sql, readOnly); }
+  if (engine === 'mysql') { if (!/^(mysql|mariadb):\/\//i.test(target)) throw new Error('Invalid MySQL URL'); return mysqlQuery(target, sql, readOnly); }
+  throw new Error('Unsupported engine');
+}
+const SCHEMA_SQL: Record<string, string> = {
+  sqlite: "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+  postgres: "SELECT table_schema||'.'||table_name AS name, table_type AS type FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1",
+  mysql: 'SELECT table_name AS name, table_type AS type FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY 1',
+};
+
+function normalizeDbUrl(raw: string, user?: string, pass?: string): { engine: 'postgres' | 'mysql'; target: string } | null {
+  let u = raw.trim().replace(/^["']|["']$/g, '').replace(/^jdbc:/i, '');
+  const m = /^(postgres(?:ql)?|mysql|mariadb):\/\/(.+)$/i.exec(u);
+  if (!m) return null;
+  const engine = /^postgres/i.test(m[1]) ? 'postgres' : 'mysql';
+  if (user && !/@/.test(m[2].split('/')[0])) u = `${m[1].toLowerCase()}://${encodeURIComponent(user)}${pass ? ':' + encodeURIComponent(pass) : ''}@${m[2]}`;
+  const [base, qs = ''] = u.split('?');
+  const keep = qs.split('&').filter((p) => p && !/^(user|username|password)=/i.test(p));   // keep sslmode etc, drop secrets
+  return { engine, target: base + (engine === 'postgres' && keep.length ? '?' + keep.join('&') : '') };
+}
+function detectConnections(root: string) {
+  const conns: Array<{ id: string; label: string; engine: string; target: string; secret?: boolean }> = [];
+  for (const f of findFiles(root, (n) => /\.(db|sqlite3?|db3)$/i.test(n), 4, 30)) conns.push({ id: `sqlite:${f}`, label: path.relative(root, f).replace(/\\/g, '/'), engine: 'sqlite', target: f });
+  for (const f of findFiles(root, (n) => /^\.env(\..+)?$/.test(n) || /^application.*\.(properties|ya?ml)$/.test(n), 4, 30)) {
+    let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    const user = /(?:datasource\.username\s*[=:]|^\s*username\s*:)\s*["']?([^\s"']+)/mi.exec(t)?.[1];
+    const pass = /(?:datasource\.password\s*[=:]|^\s*password\s*:)\s*["']?([^\s"']+)/mi.exec(t)?.[1];
+    const urlRe = /(?:DATABASE_URL\s*=|spring\.datasource\.url\s*[=:]|^\s*url\s*:)\s*["']?(\S+?)["']?\s*$/gmi;
+    for (const m of t.matchAll(urlRe)) {
+      const n = normalizeDbUrl(m[1], user, pass);
+      if (!n) continue;
+      const id = `${n.engine}:${f}`;
+      const hasSecret = /:\/\/[^@/]*:/.test(n.target) || Boolean(pass);
+      if (hasSecret) connSecrets.set(id, n.target);
+      conns.push({
+        id,
+        label: `${n.engine} · ${n.target.replace(/\/\/[^@/]*@/, '//')} (${path.basename(f)})`,
+        engine: n.engine,
+        target: redactDbUrl(n.target),
+        secret: hasSecret,
+      });
+      break;
+    }
+  }
+  return conns;
+}
+
+/** Connections for the SQL language server: detected ones + the ones added in the Database panel. */
+export function sqlLspConnections(root: string): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  const add = (name: string, engine: string, target: string) => {
+    try {
+      if (engine === 'sqlite') { out.push({ name, adapter: 'sqlite3', filename: target }); return; }
+      const u = new URL(target.replace(/^mariadb:/i, 'mysql:'));
+      out.push({
+        name, adapter: engine === 'postgres' ? 'postgres' : 'mysql', host: u.hostname, port: u.port ? Number(u.port) : undefined,
+        user: decodeURIComponent(u.username), password: decodeURIComponent(u.password), database: decodeURIComponent(u.pathname.replace(/^\//, '')),
+      });
+    } catch {}
+  };
+  for (const c of detectConnections(root)) add(c.label, c.engine, connSecrets.get(c.id) ?? c.target);
+  for (const [id, raw] of connSecrets) if (id.startsWith('manual:')) add(id, id.split(':')[1], raw);
+  return out;
+}
+setSqlConnectionProvider(sqlLspConnections);
+
+// ============================ crates.io ============================
+const crateCache = new Map<string, { t: number; v: string | null }>();
+async function latestCrates(names: string[]): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {}; const todo: string[] = [];
+  for (const n of names) { const hit = crateCache.get(n); if (hit && Date.now() - hit.t < 3_600_000) out[n] = hit.v; else todo.push(n); }
+  for (let i = 0; i < todo.length; i += 6) {
+    await Promise.all(todo.slice(i, i + 6).map(async (n) => {
+      let v: string | null = null;
+      try {
+        const r = await httpsGetBuffer(`https://crates.io/api/v1/crates/${n}`, 4 * 1024 * 1024, 10_000);
+        if (r.status === 200) { const c = JSON.parse(r.body.toString('utf8')).crate; v = c?.max_stable_version || c?.max_version || null; }
+      } catch {}
+      crateCache.set(n, { t: v ? Date.now() : Date.now() - 3_480_000, v });   // failures are retried after ~2 min
+      out[n] = v;
+    }));
+  }
+  return out;
+}
+
+// ============================ HTTP ============================
+export async function handleDevRequest(pathname: string, url: URL, getBody: () => Promise<any>, res: http.ServerResponse, ctx: DevCtx): Promise<boolean> {
+  try {
+    const q = url.searchParams;
+    switch (pathname) {
+      case '/api/dev/build/projects': {
+        const dir = ctx.trust(q.get('path'), 'inspect');
+        const [cargo, go] = await Promise.all([cargoProjects(dir), goProjects(dir)]);
+        return send(res, { success: true, phases: MAVEN_PHASES, maven: mavenProjects(dir), cargo, go });
+      }
+      case '/api/dev/python/interpreters': {
+        const ws = ctx.trust(q.get('path'), 'inspect');
+        return send(res, { success: true, ...(await listPythons(ws)) });
+      }
+      case '/api/dev/python/current': {
+        const ws = ctx.trust(q.get('path'), 'inspect');
+        const p = selectedPython(ws) || ctx.userPython() || (await detectPythonInterpreter(ws));
+        const info = p ? await probePython(p, ws) : null;
+        return send(res, { success: true, current: p && info ? { path: p, ...info } : null });
+      }
+      case '/api/dev/python/select': {
+        const b = await getBody();
+        const ws = ctx.trust(b.workspace, 'configure');
+        const p = typeof b.path === 'string' ? b.path : '';
+        if (p && !(await probePython(p, ws))) throw new Error('Not a working Python interpreter');
+        const store = readPyStore();
+        if (p) store[wsKey(ws)] = p; else delete store[wsKey(ws)];
+        fs.mkdirSync(STORE_DIR, { recursive: true });
+        fs.writeFileSync(PY_STORE, JSON.stringify(store));
+        // per-workspace choice lives in python-interpreters.json (read by detectPythonInterpreter); no global env
+        restartLanguageServers(['python']);
+        warmupWorkspace(ws);
+        return send(res, { success: true });
+      }
+      case '/api/dev/test/discover': return send(res, { success: true, frameworks: discoverTests(ctx.trust(q.get('path'), 'inspect')) });
+      case '/api/dev/test/run': {
+        const b = await getBody();
+        const dir = ctx.trust(b.dir, 'run tests in');
+        const target = typeof b.target === 'string' && b.target ? ctx.trust(b.target, 'run tests in') : undefined;
+        return send(res, { success: true, ...(await runTests(String(b.framework), dir, String(b.filter || ''), target)) });
+      }
+      case '/api/dev/test/resolve':
+        return send(res, { success: true, ...resolveTestTarget(ctx.trust(q.get('path'), 'inspect')) });
+      case '/api/dev/db/detect': return send(res, { success: true, connections: detectConnections(ctx.trust(q.get('path'), 'inspect')) });
+      case '/api/dev/db/connect': {
+        const b = await getBody();
+        const id = String(b.id || '');
+        const raw = String(b.target || '');
+        if (id && raw) { connSecrets.set(id, raw); void refreshServerSettings(['sql']); }   // running SQL server learns the new connection
+        return send(res, { success: true });
+      }
+      case '/api/dev/db/query': {
+        const b = await getBody(); const t0 = Date.now();
+        const target = resolveDbTarget(b.id, b.target);
+        return send(res, { success: true, ...(await runDb(String(b.engine), target, b.sql, b.readOnly !== false, ctx)), ms: Date.now() - t0 });
+      }
+      case '/api/dev/db/schema': {
+        const b = await getBody(); const engine = String(b.engine);
+        const target = resolveDbTarget(b.id, b.target);
+        const r = await runDb(engine, target, SCHEMA_SQL[engine] || '', true, ctx);
+        return send(res, { success: true, tables: r.rows.map((x) => ({ name: String(x[0]), type: String(x[1]) })) });
+      }
+      case '/api/dev/crates/latest': {
+        const names = (q.get('names') || '').split(',').filter((n) => /^[A-Za-z0-9_-]{1,64}$/.test(n)).slice(0, 60);
+        return send(res, { success: true, versions: await latestCrates([...new Set(names)]) });
+      }
+      case '/api/dev/xml-tags': {
+        const ws = ctx.trust(q.get('path'), 'inspect');
+        const kind = q.get('kind');
+        const tags = kind === 'maven' ? await mavenTagNames(ws) : kind === 'html' ? htmlTagNamesFromTypes(ws) : [];
+        return send(res, { success: true, tags });
+      }
+      case '/api/dev/python/builtins': {
+        const ws = ctx.trust(q.get('path'), 'inspect');
+        return send(res, { success: true, items: await pythonBuiltinsInfo(ws) });
+      }
+      case '/api/dev/facts': {
+        const ws = ctx.trust(q.get('workspacePath'), 'inspect');
+        const kind = q.get('kind');
+        let value: unknown = null;
+        if (kind === 'pyBuiltins') {
+          // 27 = the client's marker for "decorator", 5 = class, 14 = constant, 1 = function (Monaco CompletionItemKind)
+          value = (await pythonBuiltinsInfo(ws)).map((i: any) => ({
+            name: i.name,
+            kind: i.deco ? 27 : i.kind === 'class' ? 5 : i.kind === 'constant' ? 14 : 1,
+            detail: i.sig ? `${i.name}${i.sig}` : i.name,
+            doc: i.doc || '',
+          }));
+        } else if (kind === 'mavenTags') value = await mavenTagNames(ws);
+        else if (kind === 'htmlTags') value = htmlTagNamesFromTypes(ws);
+        else if (kind === 'jsxAttrs') value = jsxAttributeNames(ws);
+        return send(res, { success: true, value });
+      }
+      case '/api/dev/packs/fetch': return send(res, { success: true, text: await fetchText(q.get('url') || '') });
+    }
+  } catch (e: any) {
+    return send(res, { success: false, error: e?.message ?? String(e), needSecret: Boolean(e?.needSecret) }, e?.status || 500);
+  }
+  return false;
+}
