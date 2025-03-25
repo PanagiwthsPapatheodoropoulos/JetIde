@@ -112,3 +112,9 @@ target/
 # Coverage & Reports
 coverage/
 .nyc_output/
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/node-*
+src-tauri/resources/

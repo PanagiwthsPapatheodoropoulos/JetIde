@@ -1,16 +1,18 @@
 import { defineConfig, createLogger } from 'vite';
 import react from '@vitejs/plugin-react';
-import { SESSION_TOKEN } from './server/auth';
-import { buildCsp } from './server/csp';
+import { SESSION_TOKEN } from './server/security/auth';
+import { buildCsp } from './server/security/csp';
+import { cspPlugin } from './vite-plugin-csp';
 
-// dev: token + CSP. build: CSP only. The packaged backend injects a FRESH token when it serves index.html;
+// dev: token + CSP. build: CSP only (handled by cspPlugin). The packaged backend injects a FRESH token when it serves index.html;
 // the old plugin baked the build-time token into dist/ (stale after 12 h, and shipped inside the installer).
 const htmlPlugin = () => ({
   name: 'jetide-html',
   transformIndexHtml(html: string, ctx: { server?: unknown }) {
     const dev = !!ctx.server;
+    if (!dev) return html;
     const tags = `<meta http-equiv="Content-Security-Policy" content="${buildCsp({ dev })}">\n` +
-      (dev ? `<meta name="jetide-token" content="${SESSION_TOKEN}">\n` : '');
+      `<meta name="jetide-token" content="${SESSION_TOKEN}">\n`;
     return html.replace('<head>', `<head>\n${tags}`);
   },
 });
@@ -35,12 +37,13 @@ process.on('uncaughtException', (e: any) => {
 export default defineConfig({
   base: './',
   customLogger: logger,
-  plugins: [react(), htmlPlugin()],
+  plugins: [react(), cspPlugin(), htmlPlugin()],
   server: {
     port: Number(process.env.JETIDE_WEB_PORT) || 5173,
     strictPort: true,
     hmr: { overlay: false },   // a transient syntax error while typing shouldn't cover the whole IDE
     host: 'localhost',                      // was `true` (all interfaces)
+    cors: false,                            // the dev index.html embeds the session token
     proxy: {
       '/api': {
         target: `http://${BACKEND}`,
@@ -67,7 +70,7 @@ export default defineConfig({
         },
       },
     },
-    watch: { ignored: ['**/dist/**', '**/dist-electron/**', '**/.git/**', '**/node_modules/**', '**/server/**'] },
+    watch: { ignored: ['**/dist/**', '**/src-tauri/**', '**/.git/**', '**/node_modules/**', '**/server/**'] },
   },
   build: {
     chunkSizeWarningLimit: 1500,
