@@ -19,4 +19,6 @@ await build({
   },
 });
 
-console.log('✓ Server built successfully to dist-server/index.js');
+fs.copyFileSync(path.resolve('server/extHost/host.cjs'), path.join(outDir, 'extHost.cjs'));
+
+console.log('✓ Server built successfully to dist-server/index.js and dist-server/extHost.cjs');
