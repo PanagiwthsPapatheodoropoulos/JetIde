@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-window-confirm-close"
+description = "Enables the window_confirm_close command without any pre-configured scope."
+commands.allow = ["window_confirm_close"]
+
+[[permission]]
+identifier = "deny-window-confirm-close"
+description = "Denies the window_confirm_close command without any pre-configured scope."
+commands.deny = ["window_confirm_close"]

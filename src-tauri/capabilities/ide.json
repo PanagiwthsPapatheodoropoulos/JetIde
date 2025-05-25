@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ide-windows",
+  "description": "Custom shell commands for IDE windows served from the loopback backend",
+  "local": false,
+  "windows": ["main", "w*"],
+  "remote": { "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"] },
+  "permissions": [
+    "allow-window-minimize",
+    "allow-window-maximize",
+    "allow-window-close",
+    "allow-window-new",
+    "allow-window-set-title",
+    "allow-window-close-ack",
+    "allow-window-confirm-close",
+    "allow-window-start-drag",
+    "allow-dialog-open-directory",
+    "allow-dialog-open-file",
+    "allow-open-external"
+  ]
+}
