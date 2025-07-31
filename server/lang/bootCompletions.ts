@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { indexWorkspaceSymbols } from '../languageDefinitionEngine';
-import { resolveNpmPackageDir } from '../lspBootstrap';
+import { indexWorkspaceSymbols } from '../languageEngine/languageDefinitionEngine';
+import { resolveNpmPackageDir } from '../lspBootstrap/lspBootstrap';
 
 const MONACO_GRAMMAR: Record<string, string> = { typescriptreact: 'typescript', javascriptreact: 'javascript', c: 'cpp' };
 const grammarCache = new Map<string, string[]>();
