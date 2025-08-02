@@ -398,3 +398,62 @@ export function resolveServerCommandQuick(
     const bin = getCachedCsharpLs() || resolveOnPathSyncSafe('csharp-ls');
     return bin ? { binary: bin, name: 'csharp-ls' } : null;
   }
+  if (lang === 'html') {
+    const js = findNpmPackageJs('vscode-langservers-extracted', ['bin/vscode-html-language-server']);
+    return js ? { binary: js, name: 'vscode-html-language-server' } : null;
+  }
+  if (['css', 'scss', 'less'].includes(lang)) {
+    const js = findNpmPackageJs('vscode-langservers-extracted', ['bin/vscode-css-language-server']);
+    return js ? { binary: js, name: 'vscode-css-language-server' } : null;
+  }
+  if (lang === 'json') {
+    const js = findNpmPackageJs('vscode-langservers-extracted', ['bin/vscode-json-language-server']);
+    return js ? { binary: js, name: 'vscode-json-language-server' } : null;
+  }
+  if (lang === 'tailwindcss' || lang === 'tailwind') {
+    const js = findNpmPackageJs('@tailwindcss/language-server', ['bin/tailwindcss-language-server']);
+    return js ? { binary: js, name: 'tailwindcss-language-server' } : null;
+  }
+  if (lang === 'yaml') {
+    const js = findNpmPackageJs('yaml-language-server', ['bin/yaml-language-server']);
+    return js ? { binary: js, name: 'yaml-language-server' } : null;
+  }
+  if (lang === 'shell' || lang === 'bash') {
+    const js = findNpmPackageJs('bash-language-server', ['out/cli.js']);
+    return js ? { binary: js, name: 'bash-language-server' } : null;
+  }
+  if (lang === 'kotlin') { const b = getCachedKotlinLs() || resolveOnPathSyncSafe('kotlin-language-server'); return b ? { binary: b, name: 'kotlin-language-server' } : null; }
+  if (lang === 'lua') { const b = getCachedLuaLs() || resolveOnPathSyncSafe('lua-language-server'); return b ? { binary: b, name: 'lua-language-server' } : null; }
+  if (lang === 'ruby') { const b = resolveOnPathSyncSafe('solargraph'); return b ? { binary: b, name: 'solargraph' } : null; }
+  if (lang === 'php') { const js = findNpmPackageJs('intelephense', ['lib/intelephense.js']); return js ? { binary: js, name: 'intelephense' } : null; }
+  if (lang === 'swift') { const b = resolveOnPathSyncSafe('sourcekit-lsp'); return b ? { binary: b, name: 'sourcekit-lsp' } : null; }
+  if (lang === 'dart') { const b = resolveOnPathSyncSafe('dart'); return b ? { binary: b, name: 'dart language-server' } : null; }
+  if (['c', 'cpp', 'c++'].includes(lang)) {
+    const bin = findClangdSync();
+    return bin ? { binary: bin, name: 'clangd' } : null;       // was missing: status always said "not installed"
+  }
+  return null;
+}
+
+function findClangdSync(): string | null {
+  const managed = getCachedClangd();
+  if (managed) return managed;
+  const exe = IS_WIN ? 'clangd.exe' : 'clangd';
+  const dirs = [
+    process.env.LLVM_HOME && path.join(process.env.LLVM_HOME, 'bin'),
+    process.env['ProgramFiles'] && path.join(process.env['ProgramFiles'] as string, 'LLVM', 'bin'),
+    process.env.HOMEBREW_PREFIX && path.join(process.env.HOMEBREW_PREFIX, 'opt', 'llvm', 'bin'),
+  ].filter(Boolean) as string[];
+  for (const d of dirs) { const f = path.join(d, exe); if (fs.existsSync(f)) return f; }
+  return resolveOnPathSyncSafe('clangd');
+}
+
+const pathProbeCache = new BoundedMap<string, { v: string | null; t: number }>(200);
+export function resolveOnPathSyncSafe(cmd: string): string | null {
+  const hit = pathProbeCache.get(cmd);
+  if (hit && Date.now() - hit.t < (hit.v ? 60_000 : 5_000)) return hit.v;
+  let v: string | null = null;
+  try { v = resolveOnPathSync(cmd); } catch {}
+  pathProbeCache.set(cmd, { v, t: Date.now() });
+  return v;
+}
