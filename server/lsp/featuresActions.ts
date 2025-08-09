@@ -398,3 +398,146 @@ export async function lspDocumentSymbols(
         return lineA - lineB;
       });
 
+      for (const s of sorted) {
+        if (!s || typeof s !== 'object') continue;
+        const name = (s.name || '').trim();
+        if (isNoisySymbol(name)) continue;
+
+        // In IDE structure outline: methods/functions do not expose internal local variables or callbacks
+        if (parentKind && isMethodOrFunc(parentKind) && s.kind !== 5 && s.kind !== 11 && s.kind !== 10) {
+          continue;
+        }
+
+        const range = s.range ?? s.location?.range;
+        const line = (s.selectionRange?.start.line ?? range?.start.line ?? 0) + 1;
+        const endLine = (range?.end.line ?? 0) + 1;
+        out.push({
+          name, kind: s.kind, detail: s.detail, depth,
+          line, endLine,
+        });
+
+        if (Array.isArray(s.children)) {
+          if (!isMethodOrFunc(s.kind)) {
+            walk(s.children, depth + 1, s.kind);
+          } else {
+            const innerTypes = s.children.filter((c: any) => c.kind === 5 || c.kind === 11 || c.kind === 10);
+            if (innerTypes.length > 0) walk(innerTypes, depth + 1, s.kind);
+          }
+        }
+      }
+    };
+    walk(result, 0);
+    out.sort((a, b) => a.line - b.line);
+    return { success: true, symbols: out };
+  } catch { return empty; }
+}
+
+/** Asks JDT.LS (java-debug plugin) for a debug session + the launch details for the main class in `filePath`. */
+export async function javaDebugLaunchInfo(workspacePath: string, filePath: string): Promise<{
+  port: number; mainClass: string; projectName: string; classPaths: string[]; modulePaths: string[];
+}> {
+  const root = findProjectRoot(filePath, workspacePath, 'java');
+  const state = await getServerWithin('java', root, 60000);
+  if (!state?.initialized) throw new Error('The Java language server is not running yet - see Settings > Language Servers.');
+  if (!state.ready) throw new Error('The Java project is still importing - try again in a moment.');
+  const exec = (command: string, args: any[]) =>
+    sendRequest(state, 'workspace/executeCommand', { command, arguments: args }, 30000);
+
+  const mains: any[] | null = await exec('vscode.java.resolveMainClass', [filePathToUri(root)]);
+  if (!Array.isArray(mains)) {
+    throw new Error('Java debug support is not loaded in the language server yet. Settings > Language Servers > Restart, then try again.');
+  }
+  const here = fsKey(filePath);
+  const main = mains.find((m) => m.filePath && fsKey(m.filePath) === here) || (mains.length === 1 ? mains[0] : null);
+  if (!main) throw new Error('No main method found in this file.');
+  const cp = await exec('vscode.java.resolveClasspath', [main.mainClass, main.projectName]);
+  const port = await exec('vscode.java.startDebugSession', []);
+  if (typeof port !== 'number') throw new Error('Could not start the Java debug session.');
+  return {
+    port, mainClass: main.mainClass, projectName: main.projectName || '',
+    modulePaths: cp?.[0] || [], classPaths: cp?.[1] || [],
+  };
+}
+
+/** Starts a java-debug DAP session in JDT.LS for ATTACHING to an already reachable JDWP port (Android: no main class exists). */
+export async function javaDebugAttachInfo(workspacePath: string, filePath: string): Promise<{ port: number }> {
+  const root = findProjectRoot(filePath, workspacePath, 'java');
+  const state = await getServerWithin('java', root, 60000);
+  if (!state?.initialized) throw new Error('The Java language server is not running yet - see Settings > Language Servers.');
+  const port = await sendRequest(state, 'workspace/executeCommand', { command: 'vscode.java.startDebugSession', arguments: [] }, 30000);
+  if (typeof port !== 'number') throw new Error('Java debug support is not loaded in the language server yet. Settings > Language Servers > Restart, then try again.');
+  return { port };
+}
+
+/** Queries all running/initialized language servers for workspace symbols matching query. */
+export async function lspWorkspaceSymbols(
+  workspacePath: string,
+  query: string
+): Promise<LspWorkspaceSymbolItem[]> {
+  const ws = canonicalFsPath(workspacePath);
+  const activeServers = [...serverMap.values()].filter(
+    (s) => s.initialized && (isInside(ws, s.workspacePath) || isInside(s.workspacePath, ws))
+  );
+  if (!activeServers.length || !query) return [];
+
+  const results: LspWorkspaceSymbolItem[] = [];
+  const tasks = activeServers.map(async (state) => {
+    try {
+      const resp = await sendRequest(state, 'workspace/symbol', { query }, 3000);
+      if (!resp || !Array.isArray(resp)) return;
+      for (const item of resp) {
+        if (!item || !item.name) continue;
+        const loc = item.location;
+        const uri = loc?.uri || item.uri;
+        if (!uri) continue;
+        const filePath = uriToFilePath(uri);
+        if (!filePath || filePath.startsWith('jdt://')) continue;
+        const range = loc?.range || item.range;
+        const line = (range?.start?.line ?? 0) + 1;
+        const column = (range?.start?.character ?? 0) + 1;
+        const kind = typeof item.kind === 'number'
+          ? (LSP_SYMBOL_KINDS[item.kind] || 'symbol')
+          : (typeof item.kind === 'string' ? item.kind.toLowerCase() : 'symbol');
+        results.push({
+          name: item.name,
+          kind,
+          filePath,
+          line,
+          column,
+        });
+      }
+    } catch {}
+  });
+
+  await Promise.allSettled(tasks);
+  return results;
+}
+
+export async function lspRequest(
+  method: string,
+  params: any,
+  language: string,
+  filePath: string,
+  workspacePath: string,
+  timeoutMs = 5000,
+  code?: string
+): Promise<any> {
+  if (!GENERIC_LSP_METHODS.has(method)) throw new Error(`Unsupported generic LSP method: ${method}`);
+  // only real files on disk have a server-side document (diff-editor "inmemory://" models map to \\model\N)
+  if (!filePath || !path.isAbsolute(filePath) || /^[\\/]{2}/.test(filePath) || !fs.existsSync(filePath)) return null;
+  const root = findProjectRoot(filePath, workspacePath, language);
+  const s = serverMap.get(getServerKey(language, root));     // background requests never START a server (completion / hover / warm-up do)
+  if (!s || !s.initialized) return null;
+  const cap = METHOD_CAPABILITY[method];
+  if (s.brokenMethods?.has(method) || (cap && s.capabilities && !s.capabilities[cap])) {
+    throw new LspUnsupportedError(`${method} is not supported by this server`);
+  }
+  // the server opened the document under THIS uri; Monaco's model.uri.toString() encodes the drive letter differently
+  const uri = filePathToUri(filePath);
+  if (typeof code === 'string') syncFile(s, uri, languageIdForLang(language, filePath), code);
+  else if (!s.docs.has(uri)) return null;
+  const fixed = params && typeof params === 'object' && params.textDocument
+    ? { ...params, textDocument: { ...params.textDocument, uri } }
+    : params;
+  return sendRequest(s, method, fixed, timeoutMs);
+}
