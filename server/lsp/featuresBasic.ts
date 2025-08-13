@@ -398,3 +398,124 @@ export async function lspDefinition(
   workspacePath: string
 ): Promise<LspDefinitionResult> {
   const notFound: LspDefinitionResult = { found: false };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 5000);
+    if (!state) return notFound;
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const lspLine = Math.max(0, line - 1);
+    const lspChar = Math.max(0, column - 1);
+
+    const result = await sendRequest(state, 'textDocument/definition', {
+      textDocument: { uri },
+      position: { line: lspLine, character: lspChar },
+    });
+
+    if (!result) return notFound;
+    const location: any = Array.isArray(result) ? result[0] : result;
+    if (!location) return notFound;
+
+    const targetUri: string = location.targetUri ?? location.uri ?? '';
+    const range = location.targetRange ?? location.targetSelectionRange ?? location.range;
+    if (!targetUri || !range) return notFound;
+
+    if (targetUri.startsWith('jdt://')) {
+      try {
+        const classContents = await sendRequest(state, 'java/classFileContents', { uri: targetUri });
+        if (classContents && typeof classContents === 'string') {
+          // jdt://contents/<jar>/<package>/<Class>.class?=...
+          const segs = targetUri.replace(/^jdt:\/\/contents\//, '').split('?')[0].split('/').map(decodeURIComponent);
+          const rawClassName = (segs.pop() || 'DecompiledClass').replace(/\.class$/i, '');
+          const pkg = segs.pop() || 'default-package';
+          const jar = segs.pop() || 'jdk';
+          const safe = (s: string) => s.replace(/[<>:"|?*\\/]/g, '_').replace(/^\.+$/, '_');
+          const outDir = path.join(workspacePath || os.tmpdir(), '.jetide', 'libraries', 'decompiled', safe(jar), safe(pkg));
+          const libRoot = path.join(workspacePath || os.tmpdir(), '.jetide', 'libraries');
+          if (path.relative(libRoot, outDir).startsWith('..')) return notFound;
+          fs.mkdirSync(outDir, { recursive: true });
+          const decompiledPath = path.join(outDir, `${safe(rawClassName)}.java`);
+          fs.writeFileSync(decompiledPath, classContents, 'utf-8');
+          return {
+            found: true,
+            filePath: decompiledPath,
+            line: (range.start?.line ?? 0) + 1,
+            column: (range.start?.character ?? 0) + 1,
+          };
+        }
+      } catch (err) {
+        console.error('[lspManager] java/classFileContents error:', err);
+      }
+    }
+
+    return {
+      found: true,
+      filePath: uriToFilePath(targetUri),
+      line: (range.start?.line ?? 0) + 1,
+      column: (range.start?.character ?? 0) + 1,
+    };
+  } catch {
+    return notFound;
+  }
+}
+
+export async function lspSignature(
+  language: string,
+  filePath: string,
+  code: string,
+  line: number,
+  column: number,
+  workspacePath: string
+): Promise<LspSignatureResult> {
+  const notFound: LspSignatureResult = { found: false, signatures: [], activeSignature: 0, activeParameter: 0 };
+  try {
+    const root = findProjectRoot(filePath, workspacePath, language);
+    const state = await getServerWithin(language, root, 1500);
+    if (!state) return notFound;
+
+    const uri = filePathToUri(filePath);
+    syncFile(state, uri, languageIdForLang(language, filePath), code);
+
+    const lspLine = Math.max(0, line - 1);
+    const lspChar = Math.max(0, column - 1);
+
+    const result = await sendRequest(state, 'textDocument/signatureHelp', {
+      textDocument: { uri },
+      position: { line: lspLine, character: lspChar },
+    });
+
+    if (!result || !result.signatures || result.signatures.length === 0) return notFound;
+
+    const signatures = result.signatures.map((sig: any) => ({
+      label: sig.label ?? '',
+      documentation: typeof sig.documentation === 'string'
+        ? sig.documentation
+        : sig.documentation?.value,
+      parameters: (sig.parameters ?? []).map((p: any) => ({
+        label: Array.isArray(p.label)
+          ? [p.label[0] as number, p.label[1] as number]
+          : String(p.label ?? ''),
+        documentation: typeof p.documentation === 'string'
+          ? p.documentation
+          : p.documentation?.value,
+      })),
+    }));
+
+    const activeSigIdx = Math.max(0, Math.min(signatures.length - 1, result.activeSignature ?? 0));
+    const activeSigObj = result.signatures[activeSigIdx];
+    const activeParam = result.activeParameter !== undefined && result.activeParameter !== null
+      ? result.activeParameter
+      : (activeSigObj?.activeParameter !== undefined && activeSigObj?.activeParameter !== null ? activeSigObj.activeParameter : 0);
+
+    return {
+      found: true,
+      signatures,
+      activeSignature: activeSigIdx,
+      activeParameter: activeParam ?? 0,
+    };
+  } catch {
+    return notFound;
+  }
+}
