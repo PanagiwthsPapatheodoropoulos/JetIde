@@ -398,3 +398,96 @@ async function spawnServer(language: string, workspacePath: string, key: string)
     failedServers.set(key, Date.now());
     emitStatus();
     return null;
+  }
+
+  state.initPromise = (async () => {
+    try {
+      const init = await sendRequest(state, 'initialize', {
+        processId: process.pid,
+        clientInfo: { name: 'JetIDE', version: '1.0.0' },
+        rootUri: filePathToUri(workspacePath),
+        rootPath: workspacePath,
+        capabilities: CLIENT_CAPABILITIES,
+        workspaceFolders: [{ uri: filePathToUri(workspacePath), name: path.basename(workspacePath) }],
+        initializationOptions: isJava
+          ? {
+              settings: javaSettings,
+              bundles: javaDebugBundle ? [javaDebugBundle] : [],
+              workspaceFolders: [filePathToUri(workspacePath)],
+              extendedClientCapabilities: {
+                classFileContentsSupport: true,
+                advancedOrganizeImportsSupport: false,   // true makes JDT.LS answer with a client command that expects a chooser UI; false returns a plain edit
+              },
+            }
+          : (state.settings ?? {}),
+      }, INITIALIZE_TIMEOUT_MS);
+
+      // `sendRequest` resolves null on timeout/crash - never trust it blindly.
+      if (!init || !init.capabilities) throw new Error('initialize timed out or was rejected');
+
+      state.capabilities = init.capabilities;
+      const syncCap = init.capabilities.textDocumentSync;
+      state.incremental = (typeof syncCap === 'number' ? syncCap : syncCap?.change) === 2;
+      const semCap = init.capabilities.semanticTokensProvider;
+      if (semCap?.legend && (semCap.full === true || typeof semCap.full === 'object')) state.semanticLegend = semCap.legend;
+      sendNotification(state, 'initialized', {});
+      // Push the SAME settings we initialised with - never an empty object.
+      sendNotification(state, 'workspace/didChangeConfiguration', { settings: state.settings ?? {} });
+
+      state.initialized = true;
+      if (isJava) {
+        // Fallback so we never show "importing" forever if ServiceReady is missed.
+        setTimeout(() => {
+          if (serverMap.get(key) === state && !state.ready) { state.ready = true; emitStatus(); }
+        }, 120_000);
+      } else {
+        state.ready = true;
+      }
+      lastErrors.delete(lk);
+      return true;
+    } catch (e: any) {
+      if (!stoppedOnPurpose.has(state)) lastErrors.set(lk, lastErrors.get(lk) || e.message);
+      return false;
+    } finally {
+      state.initPromise = undefined;
+      emitStatus();
+    }
+  })();
+
+  const ok = await state.initPromise;
+  if (!ok) {
+    killTree(proc);
+    if (serverMap.get(key) === state) serverMap.delete(key);
+    if (stoppedOnPurpose.has(state)) abortedOnPurpose.add(key);   // user switched project mid-boot: reopening must start at once
+    else failedServers.set(key, Date.now());
+    return null;
+  }
+  emitStatus();
+  return state;
+}
+
+export function stopServer(key: string, state: ServerState): void {
+  stoppedOnPurpose.add(state);
+  try {
+    state.proc.stdin?.write(encodeMessage({ jsonrpc: '2.0', id: state.msgId++, method: 'shutdown', params: null }));
+    state.proc.stdin?.write(encodeMessage({ jsonrpc: '2.0', method: 'exit', params: null }));
+  } catch {}
+  serverMap.delete(key);
+  killTree(state.proc);
+}
+
+export function shutdownAllServers(): void {
+  setShuttingDown(true);
+  for (const [, state] of serverMap) {
+    try {
+      const id = state.msgId++;
+      state.proc.stdin?.write(encodeMessage({ jsonrpc: '2.0', id, method: 'shutdown', params: null }));
+      state.proc.stdin?.write(encodeMessage({ jsonrpc: '2.0', method: 'exit', params: null }));
+    } catch {}
+    // With shell:true on Windows, SIGTERM only kills the cmd.exe wrapper, leaking
+    // the JVM - so tear down the entire process tree instead.
+    killTree(state.proc);
+  }
+  serverMap.clear();
+  spawningServers.clear();
+}
