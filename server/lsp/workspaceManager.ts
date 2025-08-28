@@ -398,3 +398,170 @@ export function closeDocument(filePath: string): void {
   }
 }
 
+/** rust-analyzer / gopls / tsserver run their on-save checks only after textDocument/didSave. */
+export function notifyDocumentSaved(filePath: string, text: string): void {
+  bumpContent();
+  const uri = filePathToUri(filePath);
+  let open = false;
+  for (const state of serverMap.values()) {
+    if (!state.initialized) continue;
+    const doc = state.docs.get(uri);
+    if (!doc) continue;
+    open = true;
+    if (doc.text !== text) {
+      doc.version++;
+      doc.text = text;
+      sendNotification(state, 'textDocument/didChange', { textDocument: { uri, version: doc.version }, contentChanges: [{ text }] });
+    }
+    sendNotification(state, 'textDocument/didSave', { textDocument: { uri }, text });
+  }
+  if (!open) notifyWatchedFiles([{ path: filePath, type: 2 }]);   // closed file saved: servers read it from disk
+}
+
+function hibernateIdle(): void {
+  if (getShuttingDown()) return;
+  const now = Date.now();
+  const idleMinutes = getLspIdleMinutes();
+  const heavy = () => [...serverMap].filter(([, s]) => s.initialized && HEAVY_LANGS.has(langKeyOf(s.language)));
+  if (idleMinutes > 0) {
+    for (const [key, s] of [...serverMap]) {
+      if (!s.initialized || s.progressTokens.size > 0) continue;
+      const lang = langKeyOf(s.language);
+      // a 30 s boot is never paid while a file of that language is open in an editor tab
+      if (COLD_START_LANGS.has(lang) && [...s.docs.values()].some((d) => !d.fromDisk)) continue;
+      const mult = COLD_START_LANGS.has(lang) ? 6 : MID_LANGS.has(lang) ? 2 : 1;
+      if (now - s.lastUsed > idleMinutes * mult * 60_000) { hibernated.add(lang); stopServer(key, s); }
+    }
+  }
+  const maxHeavy = Number(process.env.JETIDE_LSP_MAX_HEAVY) || Math.max(2, Math.min(6, Math.floor(os.totalmem() / 2 ** 30 / 4)));
+  const live = heavy().sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+  while (live.length > maxHeavy && now - live[0][1].lastUsed > 5 * 60_000) { const [k, s] = live.shift()!; hibernated.add(langKeyOf(s.language)); stopServer(k, s); }
+  emitStatus();
+}
+setInterval(hibernateIdle, 60_000).unref?.();
+
+export function pruneServersOutside(workspacePath: string): void {
+  const keep = [workspacePath, ...getKeptWorkspaces()()].filter(Boolean).map(canonicalFsPath);
+  for (const [key, state] of [...serverMap]) {
+    if (!keep.some((ws) => isInside(ws, state.workspacePath))) stopServer(key, state);
+  }
+  purgeDiagnosticsOutside(keep);
+  emitStatus();
+}
+
+/** pom.xml / build.gradle saved: JDT.LS re-reads the build file and re-resolves the dependency classpath (debounced, never boots a server). */
+export function updateJavaProjectConfig(workspacePath: string, filePath: string): void {
+  const key = getServerKey('java', findProjectRoot(filePath, workspacePath, 'java'));
+  const prev = buildSyncTimers.get(key);
+  if (prev) clearTimeout(prev);
+  const t = setTimeout(() => {
+    buildSyncTimers.delete(key);
+    const state = serverMap.get(key);
+    if (!state?.initialized) return;                  // not running: it imports from the file when it starts
+    sendNotification(state, 'java/projectConfigurationUpdate', { uri: filePathToUri(filePath) });
+    emitStatus();
+  }, 600);
+  t.unref?.();
+  buildSyncTimers.set(key, t);
+}
+
+/** JDK / interpreter changed in Settings: restart just those servers. */
+export function restartLanguageServers(languages: string[], respawn = true): void {
+  const wanted = new Set(languages.map((l) => langKeyOf(l)));
+  const again: Array<{ language: string; workspacePath: string }> = [];
+  for (const [key, state] of [...serverMap]) {
+    if (wanted.has(langKeyOf(state.language))) {
+      again.push({ language: state.language, workspacePath: state.workspacePath });
+      stopServer(key, state);
+    }
+  }
+  resetLspFailures();
+  emitStatus();
+  // only what was running comes back (JDK / interpreter change); everything else stays on-demand
+  if (respawn) for (const r of again) setTimeout(() => { void getOrSpawnServer(r.language, r.workspacePath); }, 300);
+}
+
+/** Stops every language server and boots them again. clean=true also wipes JDT.LS' .metadata/config cache. */
+export function restartAllLanguageServers(workspacePath: string, clean = false): void {
+  if (clean && workspacePath) cleanBoot.add(canonicalFsPath(workspacePath));
+  restartLanguageServers(LSP_LANGUAGES.map((l) => l.lang), false);
+  if (workspacePath) warmupWorkspace(workspacePath, true);   // explicit "Restart" button: boot everything
+}
+
+const WATCHED_MANIFESTS = [
+  'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'tsconfig.json', 'jsconfig.json',
+  'pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'Cargo.toml', 'Cargo.lock',
+  'go.mod', 'go.sum', 'pyproject.toml', 'requirements.txt', 'Pipfile',
+];
+const manifestStamp = new Map<string, number>();
+
+function venvSitePackages(dir: string): string[] {
+  const out: string[] = [];
+  for (const v of ['.venv', 'venv', 'env']) {
+    const win = path.join(dir, v, 'Lib', 'site-packages');
+    if (fs.existsSync(win)) { out.push(win); continue; }
+    try {
+      for (const e of fs.readdirSync(path.join(dir, v, 'lib'))) {
+        if (/^python\d/.test(e)) out.push(path.join(dir, v, 'lib', e, 'site-packages'));
+      }
+    } catch {}
+  }
+  return out;
+}
+
+function collectManifestChanges(dirs: Iterable<string>): { changes: Array<{ path: string; type: 2 }>; depsChanged: boolean; pyChanged: boolean } {
+  const changes: Array<{ path: string; type: 2 }> = [];
+  let depsChanged = false;
+  let pyChanged = false;
+  for (const d of new Set(dirs)) {
+    for (const m of WATCHED_MANIFESTS) {
+      const p = path.join(d, m);
+      let mt = 0;
+      try { mt = fs.statSync(p).mtimeMs; } catch { continue; }
+      const prev = manifestStamp.get(p);
+      manifestStamp.set(p, mt);
+      if (prev === undefined || prev === mt) continue;       // first sighting is a baseline, not a change
+      changes.push({ path: p, type: 2 });
+      if (/^(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(m)) depsChanged = true;
+    }
+    for (const sp of venvSitePackages(d)) {                  // pip install / uninstall touches this directory
+      let mt = 0;
+      try { mt = fs.statSync(sp).mtimeMs; } catch { continue; }
+      const prev = manifestStamp.get(sp);
+      manifestStamp.set(sp, mt);
+      if (prev !== undefined && prev !== mt) pyChanged = true;
+    }
+  }
+  return { changes, depsChanged, pyChanged };
+}
+
+/**
+ * A terminal command / git operation finished: servers cannot see node_modules, lockfiles or
+ * `git pull` results on their own, so tell them (this is what makes new packages & types get detected).
+ */
+export function notifyWorkspaceChanged(workspacePath: string): void {
+  refreshDiskDocs();
+  const dirs = [path.resolve(workspacePath), ...[...serverMap.values()].map((s) => s.workspacePath)];
+  const { changes, depsChanged, pyChanged } = collectManifestChanges(dirs);
+  if (changes.length) notifyWatchedFiles(changes);
+  const stale = [...(depsChanged ? ['typescript'] : []), ...(pyChanged ? ['python'] : [])];
+  if (stale.length) {                                       // tsserver / pyright cache failed import resolution: restart is the reliable fix
+    restartLanguageServers(stale);
+    warmupWorkspace(workspacePath);
+  }
+}
+
+/** "Load Maven / Gradle Changes": makes JDT.LS re-read the build file and re-resolve the dependency classpath. */
+export async function reloadBuildProject(workspacePath: string, filePath: string): Promise<{ success: boolean; message: string }> {
+  refreshDiskDocs();
+  notifyWatchedFiles([{ path: filePath, type: 2 }]);
+  const root = findProjectRoot(filePath, workspacePath, 'java');
+  const state = serverMap.get(getServerKey('java', root));
+  if (!state?.initialized) {
+    void getOrSpawnServer('java', root);
+    return { success: true, message: 'The Java language server is starting; it imports the project from the updated build file.' };
+  }
+  sendNotification(state, 'java/projectConfigurationUpdate', { uri: filePathToUri(filePath) });
+  emitStatus();
+  return { success: true, message: 'Reloading project\u2026' };
+}
