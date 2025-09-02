@@ -106,53 +106,12 @@ export function bootWarmup(): void {
   }
 }
 
-const SAFE_REMOTE = /^[A-Za-z0-9_][\w.-]*$/;
-export function assertRemote(n: unknown): string {
-  if (typeof n !== 'string' || !SAFE_REMOTE.test(n)) throw new Error(`Invalid remote name: ${String(n)}`);
-  return n;
-}
-export function assertRepoUrl(u: unknown): string {
-  if (typeof u !== 'string' || u.startsWith('-') || !/^(https?:\/\/|ssh:\/\/|git@|file:\/\/)/.test(u)) throw new Error('Unsupported repository URL');
-  return u;
-}
-
-// ---- workspace file watcher & diagnostics clients ----
-const diagClients = new Set<WebSocket>();
-
-/** Sends one message to every connected window; returns how many got it. */
-function broadcastDiag(msg: object): number {
-  const s = JSON.stringify(msg);
-  let n = 0;
-  for (const c of diagClients) if (c.readyState === WebSocket.OPEN) { c.send(s); n++; }
-  return n;
-}
-
-/** The request's git operation id (X-JetIDE-Op), visible to runGitResult without threading it through every handler. */
-const opStore = new AsyncLocalStorage<{ op: string }>();
-const activeGitOps = new Map<string, { child: ChildProcess; cancelled: boolean }>();
-let backendPort = 0;
-/** These git routes work without a repository (they are called by the askpass helper / the prompt dialog). */
-const GIT_NO_REPO = new Set(['/api/git/clone', '/api/git/askpass', '/api/git/prompt-answer', '/api/git/cancel']);
-
-const windowWs = new Map<string, { ws: string; t: number }>();
-export function registerWindow(winId: string, ws: string) {
-  if (!winId) return;
-  windowWs.set(winId, { ws: ws ? path.resolve(ws) : '', t: Date.now() });
-}
-setKeptWorkspaces(() => {
-  const cutoff = Date.now() - 180_000;     // hidden windows are throttled to ~1 timer tick per minute
-  for (const [id, w] of windowWs.entries()) {
-    if (w.t < cutoff) windowWs.delete(id);
-  }
-  return [...new Set(Array.from(windowWs.values()).map((v) => v.ws).filter(Boolean))];
-});
-
 export function setupBackend(server: http.Server) {
   if ((server as any).__jetide_backend_initialized) {
     return;
   }
   (server as any).__jetide_backend_initialized = true;
-  const noteListening = () => { const a = server.address(); if (a && typeof a === 'object') backendPort = (a as AddressInfo).port; };
+  const noteListening = () => { const a = server.address(); if (a && typeof a === 'object') setBackendPort((a as AddressInfo).port); };
   server.on('listening', noteListening);
   noteListening();
 
@@ -169,21 +128,59 @@ export function setupBackend(server: http.Server) {
 
   process.on('exit', () => {
     shutdownAllServers();
-    for (const p of runProcs) killProcessTree(p.pid);
+    cleanupAllRunsOnExit();
     for (const entry of activeGitOps.values()) if (entry.child?.pid) killProcessTree(entry.child.pid);
   });
-  process.on('SIGINT', () => { shutdownAllServers(); process.exit(); });
-  process.on('SIGTERM', () => { shutdownAllServers(); process.exit(); });
+  // SIGINT / SIGTERM are handled once in server/index.ts (it also stops extension hosts)
+  attachWebSocketServer(server);
+}
 
-  // Setup WebSocket for Terminal & Runner
+function attachDiagnosticsSocket(ws: WebSocket, url: URL): void {
+  ws.on('error', () => {});
+  diagClients.add(ws);
+  const scopeParam = url.searchParams.get('workspacePath');
+  const scopeRoot = scopeParam ? path.resolve(scopeParam) : '';
+  const inScope = (fp: string): boolean =>
+    scopeRoot ? insidePath(scopeRoot, fp) || openedFiles.has(normPathKey(fp)) : inLiveWorkspace(fp);
+
+  for (const snap of getCachedDiagnosticsSnapshot()) {
+    if (!inScope(snap.filePath)) continue;
+    ws.send(JSON.stringify({ type: 'diagnostics', ...snap }));
+  }
+  ws.send(JSON.stringify({ type: 'lsp-status', servers: getLspServersStatus(scopeRoot || getActiveWorkspace() || process.cwd()) }));
+
+  const offDiag = onDiagnosticsChange((uri, filePath, diagnostics) => {
+    if (ws.readyState === WebSocket.OPEN && (diagnostics.length === 0 || inScope(filePath))) {
+      ws.send(JSON.stringify({ type: 'diagnostics', uri, filePath, diagnostics }));
+    }
+  });
+  let statusTimer: NodeJS.Timeout | null = null;
+  const offStatus = onLspStatusChange(() => {
+    if (statusTimer) return;
+    statusTimer = setTimeout(() => {
+      statusTimer = null;
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'lsp-status', servers: getLspServersStatus(getActiveWorkspace() || process.cwd()) }));
+      }
+    }, 250);
+  });
+  ws.on('close', () => {
+    diagClients.delete(ws);
+    offDiag();
+    offStatus();
+    if (statusTimer) clearTimeout(statusTimer);
+  });
+}
+
+function attachWebSocketServer(server: http.Server): void {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
+  const WS_PATHS = new Set(['/ws/terminal', '/ws/runner', '/ws/lsp-diagnostics', '/ws/pty', '/ws/debug', '/ws/android']);
 
   server.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => {});
     try {
       const url = new URL(request.url || '', `http://${request.headers.host}`);
-      const known = ['/ws/terminal', '/ws/runner', '/ws/lsp-diagnostics', '/ws/pty', '/ws/debug'].includes(url.pathname);
-      if (!known || !isTrustedRequest(request) || !tokenOk(url.searchParams.get('token'))) {
-        // answer instead of hanging up: the dev proxy then reports a clean 401, not "socket hang up"
+      if (!WS_PATHS.has(url.pathname) || !isTrustedRequest(request) || !tokenOk(url.searchParams.get('token'))) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         socket.destroy();
         return;
@@ -198,192 +195,34 @@ export function setupBackend(server: http.Server) {
 
   wss.on('connection', (ws: WebSocket, request: http.IncomingMessage) => {
     const url = new URL(request.url || '', `http://${request.headers.host}`);
-    
-    if (url.pathname === '/ws/terminal') {
-      const cwdParam = url.searchParams.get('cwd');
-      const shellParam = url.searchParams.get('shell') || '';
-      setupTerminalSession(ws, cwdParam || undefined, shellParam);
-    } else if (url.pathname === '/ws/runner') {
-      setupRunnerSession(ws);
-    } else if (url.pathname === '/ws/pty') {
-      void setupPtySession(
-        ws,
-        url.searchParams.get('cwd') || undefined,
-        url.searchParams.get('shell') || '',
-        Number(url.searchParams.get('cols')) || 80,
-        Number(url.searchParams.get('rows')) || 24
-      );
-    } else if (url.pathname === '/ws/debug') {
-      attachDebugClient(ws);
-    } else if (url.pathname === '/ws/lsp-diagnostics') {
-      ws.on('error', () => {});
-      diagClients.add(ws);
-      for (const snap of getCachedDiagnosticsSnapshot()) {
-        ws.send(JSON.stringify({ type: 'diagnostics', ...snap }));
-      }
-      ws.send(JSON.stringify({ type: 'lsp-status', servers: getLspServersStatus(activeWorkspace || process.cwd()) }));
-      const offDiag = onDiagnosticsChange((uri, filePath, diagnostics) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'diagnostics', uri, filePath, diagnostics }));
-        }
-      });
-      let statusTimer: NodeJS.Timeout | null = null;
-      const offStatus = onLspStatusChange(() => {
-        if (statusTimer) return;                       // coalesce bursts of progress events
-        statusTimer = setTimeout(() => {
-          statusTimer = null;
-          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'lsp-status', servers: getLspServersStatus(activeWorkspace || process.cwd()) }));
-        }, 250);
-      });
-      ws.on('close', () => { diagClients.delete(ws); offDiag(); offStatus(); if (statusTimer) clearTimeout(statusTimer); });
+    switch (url.pathname) {
+      case '/ws/terminal':
+        setupTerminalSession(ws, url.searchParams.get('cwd') || undefined, url.searchParams.get('shell') || '');
+        break;
+      case '/ws/runner':
+        setupRunnerSession(ws);
+        break;
+      case '/ws/android':
+        setupAndroidSession(ws, url.searchParams);
+        break;
+      case '/ws/pty':
+        void setupPtySession(
+          ws,
+          url.searchParams.get('cwd') || undefined,
+          url.searchParams.get('shell') || '',
+          Number(url.searchParams.get('cols')) || 80,
+          Number(url.searchParams.get('rows')) || 24
+        ).catch(() => { try { ws.close(); } catch {} });
+        break;
+      case '/ws/debug':
+        if (!isTrustedRequest(request)) { try { ws.close(1008, 'Forbidden origin'); } catch {} return; }
+        attachDebugClient(ws);
+        break;
+      case '/ws/lsp-diagnostics':
+        attachDiagnosticsSocket(ws, url);
+        break;
     }
   });
-}
-
-function setupTerminalSession(ws: WebSocket, clientCwd?: string, clientShell?: string) {
-  ws.on('error', () => {});
-  let currentCwd = clientCwd && fs.existsSync(clientCwd) ? clientCwd : (fs.existsSync(defaultDesktopDir) ? defaultDesktopDir : process.cwd());
-  const selectedShell = (clientShell || detectShells()[0]?.id || 'sh').toLowerCase();
-  let activeProc: ChildProcess | null = null;
-
-  // Send initial session state to terminal
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'init', cwd: currentCwd, shell: selectedShell }));
-  }
-
-  ws.on('message', (msg: string | Buffer) => {
-    try {
-      const parsed = JSON.parse(msg.toString());
-
-      if (parsed.type === 'init') {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'init', cwd: currentCwd, shell: selectedShell }));
-        }
-      } else if (parsed.type === 'exec') {
-        const rawCmd = (parsed.command || '').trim();
-        if (parsed.cwd && fs.existsSync(parsed.cwd)) {
-          currentCwd = parsed.cwd;
-        }
-
-        if (!rawCmd) {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'exit', code: 0, cwd: currentCwd }));
-          }
-          return;
-        }
-
-        // Handle internal cd / Set-Location
-        const hasOperators = /&&|\|\||[;|<>&]/.test(rawCmd);
-        const cdMatch = hasOperators ? null : rawCmd.match(/^(?:cd|chdir|Set-Location)(?:\s+(?:\/d\s+)?(.*))?$/i);
-        if (cdMatch) {
-          let target = (cdMatch[1] || '~').replace(/^["']|["']$/g, '').trim();
-          if (target === '~') target = os.homedir();
-          if (/^\/[a-zA-Z]\//.test(target)) {
-            target = target.charAt(1) + ':' + target.substring(2);
-          }
-          const resolved = path.isAbsolute(target) ? target : path.resolve(currentCwd, target);
-          if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-            currentCwd = resolved;
-            ws.send(JSON.stringify({ type: 'exit', code: 0, cwd: currentCwd }));
-          } else {
-            ws.send(JSON.stringify({
-              type: 'stderr',
-              data: `Cannot find path '${resolved}' because it does not exist.\r\n`
-            }));
-            ws.send(JSON.stringify({ type: 'exit', code: 1, cwd: currentCwd }));
-          }
-          return;
-        }
-
-        // Handle internal cls / clear
-        if (rawCmd.toLowerCase() === 'cls' || rawCmd.toLowerCase() === 'clear') {
-          ws.send(JSON.stringify({ type: 'clear' }));
-          ws.send(JSON.stringify({ type: 'exit', code: 0, cwd: currentCwd }));
-          return;
-        }
-
-        // Terminate any previous hanging process for this session
-        if (activeProc && activeProc.pid) {
-          killProcessTree(activeProc.pid);
-          activeProc = null;
-        }
-
-        // Execute command via chosen shell
-        const proc: ChildProcess = spawnShell(selectedShell, rawCmd, currentCwd);
-        activeProc = proc;
-        proc.stdin?.on('error', () => {});
-        proc.stdout?.setEncoding('utf8');
-        proc.stderr?.setEncoding('utf8');
-
-        proc.stdout?.on('data', (data) => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'stdout', data: String(data) }));
-          }
-        });
-
-        proc.stderr?.on('data', (data) => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'stderr', data: String(data) }));
-          }
-        });
-
-        proc.on('close', (code) => {
-          activeProc = null;
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'exit', code: code ?? 0, cwd: currentCwd }));
-          }
-        });
-      } else if (parsed.type === 'stdin') {
-        if (activeProc && activeProc.stdin) {
-          activeProc.stdin.write(parsed.data);
-        }
-      } else if (parsed.type === 'interrupt') {
-        if (activeProc && activeProc.pid) {
-          killProcessTree(activeProc.pid);
-        }
-      } else if (parsed.type === 'complete') {
-        const baseCwd = parsed.cwd && fs.existsSync(parsed.cwd) ? parsed.cwd : currentCwd;
-        const raw = String(parsed.prefix || '').replace(/^["']/, '');
-        const lastSep = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
-        const dirPart = lastSep >= 0 ? raw.slice(0, lastSep + 1) : '';
-        const namePart = raw.slice(lastSep + 1).toLowerCase();
-        const sep = dirPart.includes('\\') ? '\\' : dirPart.includes('/') ? '/' : path.sep;
-        try {
-          const dir = path.resolve(baseCwd, dirPart.replace(/^~(?=[\\/]|$)/, os.homedir()) || '.');
-          const matches = fs.readdirSync(dir, { withFileTypes: true })
-            .filter((e) => e.name.toLowerCase().startsWith(namePart))
-            .map((e) => {
-              const full = dirPart + e.name + (e.isDirectory() ? sep : '');
-              return /\s/.test(full) ? `"${full}"` : full;
-            });
-          ws.send(JSON.stringify({ type: 'complete', matches }));
-        } catch {}
-      }
-    } catch (e) {
-      console.error('Terminal session error', e);
-    }
-  });
-
-  ws.on('close', () => {
-    if (activeProc && activeProc.pid) {
-      killProcessTree(activeProc.pid);
-      activeProc = null;
-    }
-  });
-}
-
-const runnerClients = new Set<WebSocket>();
-
-function setupRunnerSession(ws: WebSocket) {
-  ws.on('error', () => {});
-  runnerClients.add(ws);
-  ws.on('close', () => runnerClients.delete(ws));
-  try { ws.send(JSON.stringify({ type: 'state', running: runProcs.size > 0 })); } catch {}
-}
-
-function broadcastRunOutput(type: 'stdout' | 'stderr' | 'exit' | 'start', data?: any) {
-  const payload = JSON.stringify({ type, ...data });
-  for (const c of runnerClients) if (c.readyState === WebSocket.OPEN) c.send(payload);
 }
 
 // REST API Request Dispatcher
@@ -401,6 +240,7 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
   }
 
   res.setHeader('Content-Type', 'application/json');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   if (!isTrustedRequest(req)) {
     res.writeHead(403);
     res.end(JSON.stringify({ success: false, error: 'Forbidden origin' }));
@@ -410,7 +250,7 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
     res.setHeader('Access-Control-Allow-Origin', req.headers.origin as string);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-JetIDE-Token, X-JetIDE-Window, X-JetIDE-Op');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-JetIDE-Token, X-JetIDE-Window, X-JetIDE-Op, X-JetIDE-Request');
   }
 
   if (req.method === 'OPTIONS') {
@@ -427,13 +267,10 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
 
   // /api/git/askpass is called by the git helper process: it proves itself with ASKPASS_SECRET instead of the session token
   // packaged Electron (strict): /api/session also needs the secret Electron injects, so another local user's `curl` gets a 401
+  const isWebviewAssetGet = req.method === 'GET' && pathname.startsWith('/api/ext/webview/');
   const TOKEN_EXEMPT = new Set(['/api/health', ...(STRICT_TOKEN ? [] : ['/api/session']), '/api/fs/raw', '/api/ext/file', '/api/git/askpass']);
-  const token = req.headers['x-jetide-token'] ?? url.searchParams.get('token');
-  if (!TOKEN_EXEMPT.has(pathname) && !tokenOk(token)) {
-    res.writeHead(401);
-    res.end(JSON.stringify({ success: false, error: 'Unauthorized: missing or invalid session token' }));
-    return true;
-  }
+  const BEACON_ROUTES = new Set(['/api/store', '/api/recovery/save', '/api/recovery/clear']);   // sendBeacon cannot set headers
+  const headerToken = req.headers['x-jetide-token'];
 
   let bodyPromise: Promise<any> | null = null;
   const getBody = (): Promise<any> => (bodyPromise ??= readBody());
@@ -441,12 +278,14 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       let size = 0;
-      const MAX_BODY_BYTES = 32 * 1024 * 1024;
+      const MAX_BODY_BYTES = 64 * 1024 * 1024;
       req.on('data', (chunk: Buffer) => {
         size += chunk.length;
         if (size > MAX_BODY_BYTES) {
-          reject(new Error('Request body too large'));
-          req.destroy();
+          reject(Object.assign(new Error('Request body too large'), { status: 413 }));
+          chunks.length = 0;
+          req.removeAllListeners('data');
+          req.resume();                       // drain, so the 413 can still be delivered
           return;
         }
         chunks.push(chunk);
@@ -456,10 +295,10 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
           const text = Buffer.concat(chunks).toString('utf-8');   // decode once: multi-byte chars can't be split
           const parsed = JSON.parse(text || '{}');
           if (pathname.startsWith('/api/lsp/') && parsed && typeof parsed.language === 'string' && typeof parsed.filePath === 'string') {
-            parsed.language = routeLanguage(parsed.language, parsed.filePath, String(parsed.workspacePath || activeWorkspace));   // Angular templates -> Angular server
+            parsed.language = routeLanguage(parsed.language, parsed.filePath, String(parsed.workspacePath || getActiveWorkspace()));   // Angular templates -> Angular server
           }
           if (pathname.startsWith('/api/lsp/') && parsed && parsed.code === undefined && parsed.noCode) {
-            const cached = cachedDocText(String(parsed.language || ''), String(parsed.filePath || ''), String(parsed.workspacePath || activeWorkspace));
+            const cached = cachedDocText(String(parsed.language || ''), String(parsed.filePath || ''), String(parsed.workspacePath || getActiveWorkspace()));
             if (cached === undefined) { reject(Object.assign(new Error('Document not synced'), { status: 409, needCode: true })); return; }
             parsed.code = cached;
           }
@@ -474,72 +313,19 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
     });
   };
 
-  try {
-    if (pathname === '/api/health') {
-      res.writeHead(200);
-      res.end('{"success":true}');
+  if (!TOKEN_EXEMPT.has(pathname) && !isWebviewAssetGet) {
+    let token: any = headerToken;
+    if (!token && req.method === 'POST' && BEACON_ROUTES.has(pathname)) {
+      try { token = (await getBody())?.token; } catch {}
+    }
+    if (!tokenOk(token)) {
+      res.writeHead(401);
+      res.end(JSON.stringify({ success: false, error: 'Unauthorized: missing or invalid session token' }));
       return true;
     }
+  }
 
-    if (pathname === '/api/session') {
-      const b = req.method === 'POST' ? await getBody() : {};
-      const wId = String(b.windowId || req.headers['x-jetide-window'] || '');
-      const ws = typeof b.workspace === 'string' ? b.workspace : (url.searchParams.get('workspace') || '');
-      if (wId) registerWindow(wId, ws);
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, token: SESSION_TOKEN }));
-      return true;
-    }
-
-    if (pathname === '/api/store') {
-      if (req.method === 'POST') {
-        const b = await getBody();
-        await applyStoreChanges(b.set, b.remove, b.times);
-        res.writeHead(200); res.end('{"success":true}');
-      } else {
-        res.writeHead(200); res.end(JSON.stringify({ success: true, values: getStoreValues(), stamps: getStoreStamps() }));
-      }
-      return true;
-    }
-
-    if (pathname === '/api/recovery/save') {
-      const b = await getBody();
-      const ws = assertTrusted(b.workspace, 'keep recovery data for');
-      const incoming: any[] = Array.isArray(b.files) ? b.files : [];
-      const files = incoming
-        .filter((f) => typeof f?.path === 'string' && typeof f?.content === 'string')
-        .filter((f) => { try { assertWritable(f.path); return true; } catch { return false; } });
-      if (incoming.length && !files.length) { res.writeHead(200); res.end('{"success":false}'); return true; }   // a rejected batch must never wipe the journal
-      await saveJournal(ws, files);
-      res.writeHead(200); res.end('{"success":true}');
-      return true;
-    }
-    if (pathname === '/api/recovery/list') {
-      const ws = assertTrusted(url.searchParams.get('path'), 'read recovery data for');
-      res.writeHead(200); res.end(JSON.stringify({ success: true, items: await listJournal(ws) }));
-      return true;
-    }
-    if (pathname === '/api/recovery/clear') {
-      const b = await getBody();
-      await clearJournal(assertTrusted(b.workspace, 'clear recovery data for'));
-      res.writeHead(200); res.end('{"success":true}');
-      return true;
-    }
-
-    // ONE language list for the whole app: the client adopts it (and caches it for offline starts)
-    if (pathname === '/api/lsp/languages') {
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, languages: lspEditorLanguages(), aliases: lspLanguageAliases(), custom: lspCustomLanguages() }));
-      return true;
-    }
-
-    // renderer errors end up in the same log file as backend crashes
-    if (pathname === '/api/log') {
-      const b = await getBody();
-      logLine(b.level === 'warn' ? 'warn' : 'error', `[renderer] ${String(b.message).slice(0, 500)}`, b.stack ? String(b.stack).slice(0, 4000) : undefined);
-      res.writeHead(200); res.end('{"success":true}');
-      return true;
-    }
+  const ctx: RouteContext = { req, res, url, pathname, getBody };
 
     // Remote window over SSH (desktop app only): returns at once, progress arrives as notices, the window opens when ready
     if (pathname === '/api/remote/connect') {
