@@ -327,72 +327,19 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
 
   const ctx: RouteContext = { req, res, url, pathname, getBody };
 
-    // Remote window over SSH (desktop app only): returns at once, progress arrives as notices, the window opens when ready
-    if (pathname === '/api/remote/connect') {
-      const b = await getBody();
-      const target = parseRemoteTarget(b.host, b.dir);          // throws 400 on a bad host / folder / non-desktop
-      void connectSsh(target).catch((e) => notice('error', `SSH ${target.host}: ${e?.message || e}`));
-      res.writeHead(200);
-      res.end('{"success":true,"started":true}');
-      return true;
+  try {
+    if (await handleSystemRoutes(ctx)) return true;
+    if (await handleGitRoutes(ctx)) return true;
+    if (await handleAndroidRoutes(ctx)) return true;
+
+    if (pathname.startsWith('/api/ai/')) {
+      return await handleAiRequest(pathname, getBody, res, req, { trust: assertTrusted });
     }
 
-    // Dev containers: up returns at once, progress arrives as notices, the UI polls /status
-    if (pathname === '/api/devcontainer/status') {
-      const ws = assertTrusted(url.searchParams.get('path'), 'inspect the dev container of');
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, ...(await devContainerStatus(ws)) }));
+    if (pathname === '/api/dev/http-test' && req.headers['x-jetide-request'] !== '1') {
+      res.writeHead(403);
+      res.end(JSON.stringify({ success: false, error: 'Missing X-JetIDE-Request header' }));
       return true;
-    }
-    if (pathname === '/api/devcontainer/up') {
-      const b = await getBody();
-      const ws = assertTrusted(b.workspace, 'start a dev container for');
-      void upDevContainer(ws).catch((e) => notice('error', `Dev container: ${e?.message || e}`));
-      res.writeHead(200);
-      res.end('{"success":true,"started":true}');
-      return true;
-    }
-    if (pathname === '/api/devcontainer/down') {
-      const b = await getBody();
-      await downDevContainer(assertTrusted(b.workspace, 'stop the dev container of'));
-      res.writeHead(200);
-      res.end('{"success":true}');
-      return true;
-    }
-
-    // first-run environment check
-    if (pathname === '/api/env/check') {
-      const probe = async (id: string, label: string, cmd: string, args: string[], need: string) => {
-        const bin = id === 'git' && userSettings.gitPath ? userSettings.gitPath : await resolveOnPathAsync(cmd);
-        if (!bin) return { id, label, need, ok: false };
-        const sp = resolveSpawn(bin, args);
-        const out = await new Promise<string>((resolve) =>
-          execFile(sp.file, sp.args, { timeout: 5000, windowsHide: true, windowsVerbatimArguments: sp.verbatim },
-            (e, so, se) => resolve(e ? '' : String(so || se).split(/\r?\n/)[0].trim())));
-        return { id, label, need, ok: true, version: out };
-      };
-      const tools = await Promise.all([
-        probe('git', 'Git', 'git', ['--version'], 'required'),
-        probe('node', 'Node.js', 'node', ['--version'], 'JavaScript / TypeScript projects'),
-        probe('java', 'JDK', 'java', ['-version'], 'Java projects (JetIDE downloads a JDK for its own language server)'),
-        probe('python', 'Python', process.platform === 'win32' ? 'python' : 'python3', ['--version'], 'Python projects'),
-        probe('cargo', 'Rust (cargo)', 'cargo', ['--version'], 'Rust projects'),
-        probe('go', 'Go', 'go', ['version'], 'Go projects'),
-        probe('dotnet', '.NET SDK', 'dotnet', ['--version'], 'C# projects'),
-      ]);
-      res.writeHead(200); res.end(JSON.stringify({ success: true, tools }));
-      return true;
-    }
-
-    // every git endpoint operates on a folder the user opened (clone creates its own target)
-    if (pathname.startsWith('/api/git/') && !GIT_NO_REPO.has(pathname)) {
-      const gitTarget = req.method === 'POST' ? (await getBody())?.repoPath : url.searchParams.get('path');
-      if (typeof gitTarget !== 'string' || !gitTarget) {      // no path used to mean "skip the check, run on the Desktop"
-        res.writeHead(400);
-        res.end(JSON.stringify({ success: false, output: 'repoPath is required', error: 'repoPath is required' }));
-        return true;
-      }
-      assertTrustedRepo(gitTarget, 'run git commands in');
     }
 
     if (pathname.startsWith('/api/dev/')) {
@@ -403,223 +350,23 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
     }
 
     if (pathname.startsWith('/api/ext/')) {
-      return await handleExtRequest(pathname, url, getBody, res, req);
+      return await handleExtRequest(pathname, url, getBody, res, req, { trust: assertTrusted });
     }
 
-    // Filesystem Endpoints
-    if (pathname === '/api/fs/tree') {
-      const rootPath = url.searchParams.get('path') || '';
-      assertTrusted(rootPath, 'list');         // the client calls /api/fs/grant first; the tree can no longer whitelist any path itself
-      if (fs.existsSync(rootPath) && !isBroadRoot(rootPath)) {
-        pushRecent(rootPath);
-        watchRoot(rootPath);
-      }
-      if (rootPath && rootPath !== activeWorkspace && !isBroadRoot(rootPath) && fs.existsSync(rootPath)) {
-        activeWorkspace = rootPath;
-        rememberWorkspace(rootPath);
-        warmupWorkspace(rootPath, true);        // boot the servers now, before the first keystroke (spawns are de-duplicated)
-      }
-      const maxDepth = Math.min(3, Math.max(0, parseInt(url.searchParams.get('depth') || '1', 10) || 1));   // deeper levels are fetched lazily via /api/fs/children
-      const expand = new Set(url.searchParams.getAll('expand').slice(0, 60).filter((p) => insidePath(rootPath, p)));
-      const tree = await readDirectoryTree(rootPath, maxDepth, 0, expand);
+    if (await handleFsRoutes(ctx)) return true;
+    if (await handleLspRoutes(ctx)) return true;
+  } catch (error: any) {
+    logLine('error', `API error on ${pathname}: ${error?.message || error}`, error);
+    if (error?.needCode) {            // "send me the text again" is a handshake, not an error
       res.writeHead(200);
-      res.end(JSON.stringify({ success: true, tree }));
+      res.end(JSON.stringify({ success: false, needCode: true }));
       return true;
     }
-
-    if (pathname === '/api/fs/children') {
-      const folderPath = url.searchParams.get('path') || '';
-      if (!folderPath || !fs.existsSync(folderPath)) {
-        res.writeHead(200);
-        res.end(JSON.stringify({ success: true, children: [] }));
-        return true;
-      }
-      assertTrusted(folderPath, 'list');
-      watchDirectory(folderPath);
-      const children = await readDirectoryTree(folderPath, 0, 0);
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, children }));
-      return true;
-    }
-
-    if (pathname === '/api/fs/read') {
-      const filePath = url.searchParams.get('path');
-      if (!filePath || !(await exists(filePath))) {
-        res.writeHead(404);
-        res.end(JSON.stringify({ success: false, error: 'File not found' }));
-        return true;
-      }
-      assertReadable(filePath);
-      const stat = await fs.promises.stat(filePath);
-      const maxBytes = (Number(process.env.JETIDE_MAX_FILE_MB) || 5) * 1024 * 1024;
-      if (stat.isDirectory() || stat.size > maxBytes) {
-        res.writeHead(200);
-        res.end(JSON.stringify({ success: false, tooLarge: true, error: `File is too large to edit (${(stat.size / 1048576).toFixed(1)} MB)` }));
-        return true;
-      }
-      const buf = await fs.promises.readFile(filePath);
-      const dec = decodeBuffer(buf, url.searchParams.get('encoding') || undefined);
-      if ('binary' in dec) {
-        res.writeHead(200);
-        res.end(JSON.stringify({ success: false, binary: true, error: 'Binary file - not shown in the editor' }));
-        return true;
-      }
-      if ('error' in dec) {
-        res.writeHead(200);
-        res.end(JSON.stringify({ success: false, error: dec.error }));
-        return true;
-      }
-      openedFiles.add(normPathKey(filePath));
-      void ensureBaseline(filePath);
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, content: dec.text, mtimeMs: stat.mtimeMs, encoding: dec.encoding, bom: dec.bom }));
-      return true;
-    }
-
-    if (pathname === '/api/fs/raw') {
-      const filePath = url.searchParams.get('path');
-      if (!filePath || !(await exists(filePath))) {
-        res.writeHead(404);
-        res.end('File not found');
-        return true;
-      }
-      assertReadable(filePath);
-      const stat = await fs.promises.stat(filePath);
-      if (stat.isDirectory()) {
-        res.writeHead(400);
-        res.end('Path is a directory');
-        return true;
-      }
-      const ext = path.extname(filePath).toLowerCase();
-      const mimeTypes: Record<string, string> = {
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.gif': 'image/gif',
-        '.webp': 'image/webp',
-        '.svg': 'image/svg+xml',
-        '.ico': 'image/x-icon',
-        '.bmp': 'image/bmp',
-        '.avif': 'image/avif',
-      };
-      const contentType = mimeTypes[ext];
-      if (!contentType) {
-        res.writeHead(403);
-        res.end('Only image preview is supported on raw endpoint');
-        return true;
-      }
-      res.writeHead(200, {
-        'Content-Type': contentType,
-        'Content-Length': stat.size,
-        'Cache-Control': 'no-cache',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
-      });
-      const stream = fs.createReadStream(filePath);
-      stream.pipe(res);
-      return true;
-    }
-
-    if (pathname === '/api/fs/write') {
-      const body = await getBody();
-      const { filePath, content, baseMtime, force, encoding, bom } = body;
-      if (typeof filePath !== 'string' || !filePath || typeof content !== 'string') {
-        res.writeHead(400);
-        res.end(JSON.stringify({ success: false, error: 'filePath and content are required' }));
-        return true;
-      }
-      assertWritable(filePath);
-      const diskStat: fs.Stats | null = await fs.promises.stat(filePath).catch(() => null);
-      const existedBefore = !!diskStat;
-      if (!diskStat && !force && typeof baseMtime === 'number') {   // the editor knew this file; it was deleted outside
-        res.writeHead(409);
-        res.end(JSON.stringify({ success: false, conflict: true, deleted: true }));
-        return true;
-      }
-      await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-      if (diskStat && !force && typeof baseMtime === 'number' && diskStat.mtimeMs > baseMtime + 2 && diskStat.size < 8 * 1024 * 1024) {
-        // changed on disk since the editor read it: only a conflict when the content really differs
-        const onDisk = await readTextFile(filePath);
-        if (!onDisk || onDisk.text !== content) {
-          res.writeHead(409);
-          res.end(JSON.stringify({ success: false, conflict: true, mtimeMs: diskStat.mtimeMs }));
-          return true;
-        }
-      }
-      openedFiles.add(normPathKey(filePath));
-      await recordSnapshot(filePath, content);
-      await writeFileSerial(filePath, content, {
-        encoding: typeof encoding === 'string' && encoding ? encoding : undefined,
-        bom: typeof bom === 'boolean' ? bom : undefined,
-      });
-      if (typeof content === 'string') notifyDocumentSaved(filePath, content);
-      const isBuildFile = /^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|package\.json|tsconfig.*\.json|jsconfig\.json|cargo\.toml|go\.(mod|sum)|pyproject\.toml|requirements\.txt|tailwind\.config\.\w+)$/i.test(path.basename(filePath));
-      if (!existedBefore || isBuildFile) notifyWatchedFiles([{ path: filePath, type: existedBefore ? 2 : 1 }]);
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, mtimeMs: (await fs.promises.stat(filePath)).mtimeMs }));
-      return true;
-    }
-
-    if (pathname === '/api/fs/mtimes') {
-      const { paths } = await getBody();
-      const mtimes: Record<string, number | null> = {};
-      for (const p of Array.isArray(paths) ? paths.slice(0, 500) : []) {
-        try {
-          assertReadable(String(p));
-          mtimes[String(p)] = (await fs.promises.stat(String(p))).mtimeMs;
-        } catch {
-          mtimes[String(p)] = null;
-        }
-      }
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, mtimes }));
-      return true;
-    }
-
-    if (pathname === '/api/fs/editorconfig') {
-      const file = url.searchParams.get('file');
-      if (!file) { res.writeHead(400); res.end('{"success":false}'); return true; }
-      const cfg = await editorConfigFor(file);
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, config: cfg }));
-      return true;
-    }
-
-    if (pathname === '/api/fs/create') {
-      const body = await getBody();
-      const { targetPath, isDir } = body;
-      const resolved = assertTrusted(targetPath, 'create');
-      if (isDir) {
-        fs.mkdirSync(resolved, { recursive: true });
-      } else {
-        fs.mkdirSync(path.dirname(resolved), { recursive: true });
-        if (!fs.existsSync(resolved)) {
-          fs.writeFileSync(resolved, newFileTemplate(resolved), 'utf-8');
-          notifyWatchedFiles([{ path: resolved, type: 1 }]);
-        }
-      }
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, path: resolved }));
-      return true;
-    }
-
-    if (pathname === '/api/fs/scratch') {
-      const body = await getBody().catch(() => ({}));
-      const ext = typeof body.ext === 'string' && body.ext ? (body.ext.startsWith('.') ? body.ext : `.${body.ext}`) : '.txt';
-      const dir = path.join(os.homedir(), '.jetide', 'scratches');
-      fs.mkdirSync(dir, { recursive: true });
-      let n = 1;
-      let target = path.join(dir, `scratch${ext}`);
-      while (fs.existsSync(target)) {
-        target = path.join(dir, `scratch_${n}${ext}`);
-        n++;
-      }
-      fs.writeFileSync(target, '', 'utf8');
-      grantedPaths.add(target);
-      res.writeHead(200);
-      res.end(JSON.stringify({ success: true, path: target, name: path.basename(target) }));
-      return true;
-    }
+    if ((error?.status || 500) >= 500) console.error('[backendServer] API error on', pathname, ':\n', error?.stack || error);
+    res.writeHead(error?.status || 500);
+    res.end(JSON.stringify({ success: false, error: error?.message ?? String(error), needCode: !!error?.needCode }));
+    return true;
+  }
 
     if (pathname === '/api/fs/delete') {
       const body = await getBody();
