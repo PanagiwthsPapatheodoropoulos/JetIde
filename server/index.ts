@@ -1,13 +1,15 @@
+import './platform/hostBridge';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { setupBackend, handleApiRequest, shutdownAllServers, bootWarmup, isTrustedRequest } from './backendServer';
-import { logCrash, logLine } from './crashLog';
-import { ptyAvailable } from './ptyManager';
-import { SESSION_TOKEN, STRICT_TOKEN, tokenOk } from './auth';
-import { buildCsp } from './csp';
-import { closeRemote } from './remote';
+import { stopAllHosts } from './extHost/extHost';
+import { logCrash, logLine } from './platform/crashLog';
+import { ptyAvailable } from './terminal/ptyManager';
+import { SESSION_TOKEN, STRICT_TOKEN, tokenOk } from './security/auth';
+import { buildCsp } from './security/csp';
+import { closeRemote } from './remote/remote';
 
 const PORT = Number(process.env.JETIDE_PORT) || 5174;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -15,6 +17,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // Packaged app: the backend also serves the built UI (so /api is same-origin, no file:// and no webSecurity:false).
 const STATIC_DIR = process.env.JETIDE_SERVE_UI === '1'
   ? [process.env.JETIDE_STATIC_DIR, path.resolve(here, '../dist'), path.resolve(here, '../../dist')]
+      .map((d) => (d ? path.resolve(d) : d))
       .find((d): d is string => !!d && fs.existsSync(path.join(d, 'index.html')))
   : undefined;
 
@@ -22,7 +25,8 @@ const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.map': 'application/json', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.woff': 'font/woff', '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf', '.wasm': 'application/wasm',
+  '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif',
+  '.jpeg': 'image/jpeg', '.txt': 'text/plain; charset=utf-8', '.mp3': 'audio/mpeg', '.otf': 'font/otf',
 };
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
 
@@ -50,7 +54,11 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse): boole
     'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
     'Cache-Control': rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
   });
-  if (req.method === 'HEAD') res.end(); else fs.createReadStream(file).pipe(res);
+  if (req.method === 'HEAD') { res.end(); return true; }
+  const stream = fs.createReadStream(file);
+  stream.on('error', () => { try { res.destroy(); } catch {} });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
   return true;
 }
 
@@ -84,10 +92,18 @@ server.on('error', (e: any) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[jetide] backend on http://127.0.0.1:${PORT}${STATIC_DIR ? ` (serving UI from ${STATIC_DIR})` : ''}`);
   bootWarmup();
-  void ptyAvailable();          // item 17: decide PTY vs line terminal now, not when the first terminal opens
+  void ptyAvailable();
 });
 
-const stop = () => { shutdownAllServers(); server.close(); process.exit(0); };
+let stopping = false;
+const stop = async () => {
+  if (stopping) return;
+  stopping = true;
+  try { await Promise.race([stopAllHosts(), new Promise((r) => setTimeout(r, 2500))]); } catch {}
+  try { shutdownAllServers(); } catch {}
+  server.close();
+  process.exit(0);
+};
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
 process.on('message', (m: any) => {
