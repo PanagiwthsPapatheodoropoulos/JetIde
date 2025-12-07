@@ -398,3 +398,100 @@ export async function ensureJavaLsp(): Promise<JavaLspInfo | null> {
       // JETIDE_JDTLS_URL lets you pin a build that matches your JDK (e.g. an older milestone for JDK 17)
       const jdtlsUrl = process.env.JETIDE_JDTLS_URL || await resolveJdtlsUrl();
       await downloadFile(jdtlsUrl, tarPath);
+      await assertDigest(tarPath, process.env.JETIDE_JDTLS_SHA256 ? `sha256:${process.env.JETIDE_JDTLS_SHA256}` : await fetchSidecarDigest(jdtlsUrl), 'Eclipse JDT.LS');
+      fs.rmSync(path.join(jdtlsDir, '.complete'), { force: true });
+      for (const name of fs.readdirSync(jdtlsDir)) {                                  // never mix an old and a new build
+        if (name === 'plugins' || name === 'features' || name.startsWith('config_')) {
+          fs.rmSync(path.join(jdtlsDir, name), { recursive: true, force: true });
+        }
+      }
+      await extractTarGz(tarPath, jdtlsDir);
+      fs.rmSync(tarPath, { force: true });
+      fs.writeFileSync(path.join(jdtlsDir, '.complete'), `v2 ${jdtlsUrl} ${new Date().toISOString()}`);
+
+      await ensureLombokJar();       // separate cache, so a JDT.LS re-download never loses it
+
+      setStatus('java', 'idle');
+      return getCachedJavaLsp();
+    } catch (e) {
+      console.error('[lspBootstrap] JDT.LS install failed:', e);
+      const legacy = getCachedJavaLsp(true);
+      setStatus('java', legacy ? 'idle' : 'failed');
+      return legacy;
+    }
+  });
+}
+
+/** java-debug plugin: cached path if already downloaded. */
+export function getCachedJavaDebugBundle(): string | null {
+  const dir = path.join(JETIDE_LSP_HOME, 'java-debug');
+  try {
+    const have = fs.existsSync(dir) ? fs.readdirSync(dir).find((f) => /^com\.microsoft\.java\.debug\.plugin-.*\.jar$/.test(f)) : undefined;
+    return have ? path.join(dir, have) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** java-debug plugin: a JDT.LS bundle that adds the vscode.java.* debug commands. */
+export async function ensureJavaDebugBundle(): Promise<string | null> {
+  const dir = path.join(JETIDE_LSP_HOME, 'java-debug');
+  const have = fs.existsSync(dir) ? fs.readdirSync(dir).find((f) => /^com\.microsoft\.java\.debug\.plugin-.*\.jar$/.test(f)) : undefined;
+  if (have) return path.join(dir, have);
+  if (process.env.JETIDE_NO_LSP_DOWNLOAD === '1') return null;
+  return dedupe('java-debug', async () => {
+    try {
+      ensureDir(dir);
+      const base = 'https://repo1.maven.org/maven2/com/microsoft/java/com.microsoft.java.debug.plugin';
+      let version = '0.53.1';
+      try {
+        const meta = (await httpsGetBuffer(`${base}/maven-metadata.xml`, 1024 * 1024, 15000)).body.toString('utf8');
+        const m = meta.match(/<release>([^<]+)<\/release>/) || meta.match(/<latest>([^<]+)<\/latest>/);
+        if (m) version = m[1];
+      } catch {}
+      const dest = path.join(dir, `com.microsoft.java.debug.plugin-${version}.jar`);
+      const jarUrl = `${base}/${version}/com.microsoft.java.debug.plugin-${version}.jar`;
+      await downloadFile(jarUrl, dest);
+      await assertDigest(dest, await fetchSidecarDigest(jarUrl), 'java-debug');
+      return dest;
+    } catch (e: any) {
+      console.error(`[lspBootstrap] java-debug download failed: ${e?.message || e}`);
+      return null;
+    }
+  });
+}
+
+// ============================================================================
+// CFR decompiler (arbitrary .class files)
+// ============================================================================
+export function getCachedCfr(): string | null {
+  const f = path.join(JETIDE_LSP_HOME, 'cfr', 'cfr.jar');
+  return fs.existsSync(f) ? f : null;
+}
+
+export async function ensureCfr(): Promise<string | null> {
+  const cached = getCachedCfr();
+  if (cached) return cached;
+  if (process.env.JETIDE_NO_LSP_DOWNLOAD === '1') return null;
+  return dedupe('cfr', async () => {
+    const dir = path.join(JETIDE_LSP_HOME, 'cfr');
+    const jar = path.join(dir, 'cfr.jar');
+    const tmp = `${jar}.new`;
+    try {
+      ensureDir(dir);
+      const base = `${MAVEN}/org/benf/cfr`;
+      const meta = await httpsGetText(`${base}/maven-metadata.xml`, 256 * 1024);
+      const v = meta && (/<release>([^<]+)<\/release>/.exec(meta)?.[1] || /<latest>([^<]+)<\/latest>/.exec(meta)?.[1]);
+      if (!v) throw new Error('cannot read the latest CFR version from Maven Central');
+      const url = `${base}/${v}/cfr-${v}.jar`;
+      await downloadFile(url, tmp);
+      await assertDigest(tmp, await fetchSidecarDigest(url), `CFR ${v}`);
+      fs.renameSync(tmp, jar);
+      return jar;
+    } catch (e: any) {
+      bootstrapErrors.set('cfr', String(e?.message || e));
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+      return null;
+    }
+  });
+}
