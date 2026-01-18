@@ -6,7 +6,7 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import { notice, logLine } from './crashLog';
+import { notice, logLine } from '../platform/crashLog';
 
 const HOST_RE = /^(?!-)[A-Za-z0-9_.@:-]{1,200}$/;   // never starts with "-": no ssh option injection
 const DIR_RE = /^[\w./~-]{1,200}$/;
@@ -48,7 +48,7 @@ function exec(cmd: string, args: string[], o: { stdinFile?: string; timeoutMs?: 
     }
   });
 }
-const ssh = (host: string, remote: string, o?: { stdinFile?: string; timeoutMs?: number }) => exec('ssh', [...SSH_OPTS, host, remote], o);
+const ssh = (host: string, remote: string, o?: { stdinFile?: string; timeoutMs?: number }) => exec('ssh', [...SSH_OPTS, '--', host, remote], o);
 
 function copyTree(from: string, to: string): void {          // plain fs calls only: they also read from inside app.asar
   fs.mkdirSync(to, { recursive: true });
@@ -127,7 +127,7 @@ export async function connectSsh(t: { host: string; dir: string }): Promise<void
     const token = crypto.randomBytes(32).toString('hex');
     const script = `cd ${quoteDir(dir)} && read -r JETIDE_TOKEN && export JETIDE_TOKEN JETIDE_PORT=${port} JETIDE_ALLOWED_PORTS=${port} JETIDE_SERVE_UI=1 JETIDE_STRICT_TOKEN=1 JETIDE_EXIT_ON_STDIN_CLOSE=1 JETIDE_STATIC_DIR="$PWD/dist" && exec node dist-server/${app.entryName}`;
     say('starting the remote backend…');
-    const p = spawn('ssh', [...SSH_OPTS, '-o', 'ExitOnForwardFailure=yes', '-L', `127.0.0.1:${port}:127.0.0.1:${port}`, host, `sh -c ${sh(script)}`],
+    const p = spawn('ssh', [...SSH_OPTS, '-o', 'ExitOnForwardFailure=yes', '-L', `127.0.0.1:${port}:127.0.0.1:${port}`, '--', host, `sh -c ${sh(script)}`],
       { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let log = '';
     let exited: number | null | undefined;
