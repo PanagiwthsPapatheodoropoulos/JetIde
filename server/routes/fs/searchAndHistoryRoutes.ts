@@ -398,3 +398,144 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
       if (!rows || rows.src !== files) {
         rows = { src: files, items: files.map((p) => { const nm = path.basename(p); return { name: nm, nameL: nm.toLowerCase(), path: p, pathL: p.toLowerCase() }; }) };
         findRows.set(root, rows);
+      }
+      const items = rows.items;
+      if (!q) out = items.slice(0, limit).map((r) => ({ name: r.name, path: r.path }));
+      else {
+        const ql = q.toLowerCase();
+        const hits: Array<{ i: number; s: number }> = [];
+        for (let i = 0; i < items.length; i++) {
+          const r = items[i];
+          const s = Math.max(fuzzyScore(q, r.name, ql, r.nameL) * 2, fuzzyScore(q, r.path, ql, r.pathL));
+          if (s >= 0) hits.push({ i, s });
+        }
+        hits.sort((a, b) => b.s - a.s || items[a.i].name.localeCompare(items[b.i].name));
+        out = hits.slice(0, limit).map(({ i }) => ({ name: items[i].name, path: items[i].path }));
+      }
+    }
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, files: out }));
+    return true;
+  }
+
+  if (pathname === '/api/fs/list-files') {
+    const root = url.searchParams.get('path') || '';
+    let files: string[] = [];
+    if (root && fs.existsSync(root) && !isBroadRoot(root)) {
+      assertTrusted(root, 'list files in');
+      const hit = fileListCache.get(root);
+      if (hit && Date.now() - hit.t < 3_000) files = hit.files;
+      else {
+        files = (await listFilesAsync(root)).slice(0, 50000);
+        if (fileListCache.size > 20) fileListCache.clear();
+        fileListCache.set(root, { t: Date.now(), files });
+      }
+    }
+    const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+    const limit = Math.min(50000, Math.max(1, Number(url.searchParams.get('limit')) || 20000));
+    const page = files.slice(offset, offset + limit).map((f) => ({ name: path.basename(f), path: f }));
+    const body = Buffer.from(JSON.stringify({ success: true, files: page, total: files.length, hasMore: offset + limit < files.length }));
+    if (body.length > 8192 && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
+      res.writeHead(200, { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+      res.end(zlib.gzipSync(body));
+    } else {
+      res.writeHead(200);
+      res.end(body);
+    }
+    return true;
+  }
+
+  // Find in Files (Ctrl+Shift+F)
+  if (pathname === '/api/fs/grep') {
+    const body = await getBody();
+    const { workspacePath, query, isRegex, fileMask } = body;
+    assertTrusted(workspacePath, 'search in');
+    if (isRegex && (typeof query !== 'string' || !regexIsSafe(query))) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ success: false, error: 'This regular expression can backtrack catastrophically (nested quantifiers). Simplify it.' }));
+      return true;
+    }
+    const caseSensitive = body.caseSensitive ?? body.isCaseSensitive ?? false;
+    let aborted = false;                                  // client typed another character: stop scanning
+    res.on('close', () => { if (!res.writableFinished) aborted = true; });
+    const limit = Math.min(5000, Math.max(1, Number(body.limit) || 250));
+    const matches = isBroadRoot(workspacePath || '') ? [] : await searchWorkspaceFiles(workspacePath, query, caseSensitive, isRegex, fileMask, limit, () => aborted);
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, matches }));
+    return true;
+  }
+
+  // Replace in Files (Ctrl+Shift+R)
+  if (pathname === '/api/fs/replace-in-files') {
+    const body = await getBody();
+    const { workspacePath, query, replacement = '', isRegex, fileMask, filePaths, dryRun } = body;
+    const caseSensitive = body.caseSensitive ?? body.isCaseSensitive ?? false;
+    assertTrusted(workspacePath, 'replace in');
+    const flags = caseSensitive ? 'gm' : 'gim';
+    try {
+      new RegExp(isRegex ? query : String(query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+    } catch (e: any) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ success: false, error: `Invalid regular expression: ${e.message}` }));
+      return true;
+    }
+    if (isRegex && !regexIsSafe(String(query))) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ success: false, error: 'This regular expression can backtrack catastrophically (nested quantifiers). Simplify it.' }));
+      return true;
+    }
+    const explicitTargets = Array.isArray(filePaths) && filePaths.length > 0;
+    const matches = (dryRun === true || !explicitTargets) && !isBroadRoot(workspacePath || '')
+      ? await searchWorkspaceFiles(workspacePath, query, caseSensitive, isRegex, fileMask, 1_000_000)
+      : [];
+    const runner = new RegexRunner(isRegex ? String(query) : String(query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags, String(replacement), !isRegex);
+    res.on('close', () => runner.close());
+    if (dryRun === true) {                       // preview: nothing is written
+      const byFile = new Map<string, { filePath: string; relPath: string; count: number; samples: Array<{ line: number; before: string; after: string }> }>();
+      for (const m of matches) {
+        let f = byFile.get(m.filePath);
+        if (!f) { f = { filePath: m.filePath, relPath: m.relPath, count: 0, samples: [] }; byFile.set(m.filePath, f); }
+        f.count++;
+        if (f.samples.length < 3) {
+          const before = m.lineContent.slice(0, 2000);
+          const out = await runner.run(before);
+          f.samples.push({ line: m.line, before, after: out ? out.next : '(preview unavailable: pattern too slow)' });
+        }
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, files: [...byFile.values()].slice(0, 2000), total: matches.length }));
+      return true;
+    }
+    const targets = Array.isArray(filePaths) && filePaths.length
+      ? new Set<string>((filePaths as string[]).filter((f) => insidePath(workspacePath, f)))
+      : new Set<string>(matches.map(m => m.filePath));
+    const changedFiles: string[] = [];
+    const skipped: string[] = [];
+    let totalReplacements = 0;
+    for (const fp of targets) {
+      try {
+        assertWritable(fp);
+        const st = await fs.promises.stat(fp);
+        if (!st.isFile() || st.size > 8 * 1024 * 1024) continue;
+        const tf = await readTextFile(fp);
+        if (!tf) continue;                    // binary / not decodable: never touch it
+        const content = tf.text;
+        const out = await runner.run(content);                 // worker thread, killed after 2.5 s
+        if (!out) { skipped.push(fp); continue; }
+        const { count, next } = out;
+        if (!count || next === content) continue;
+        if ((await fs.promises.stat(fp)).mtimeMs !== st.mtimeMs) { skipped.push(fp); continue; }   // changed meanwhile: never clobber it
+        await snapshotExisting(fp, 'Before replace in files');          // Local History is the undo for a project-wide replace
+        await writeFileSerial(fp, next, { encoding: tf.encoding, bom: tf.bom });
+        changedFiles.push(fp);
+        totalReplacements += count;
+      } catch { skipped.push(fp); }
+    }
+    notifyWatchedFiles(changedFiles.map(p => ({ path: p, type: 2 })));
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, filesModified: changedFiles.length, totalReplacements, changedFiles, skipped }));
+    return true;
+  }
+
+  return false;
+}
