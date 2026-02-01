@@ -398,3 +398,55 @@ export async function handleGitBasicRoutes({ req, res, url, pathname, getBody }:
       const { contentBefore, r } = await work;
       if (!r.ok) {
         res.writeHead(200);
+        res.end(JSON.stringify({ success: true, isGit: true, untracked: true, lines: [] }));
+        return true;
+      }
+      const lines = parseGitBlamePorcelain(r.out);
+      if (((await readTextFile(absPath))?.text ?? '') === contentBefore) {
+        blameCache.set(cacheKey, { mtimeMs: stat.mtimeMs, head, lines, content: contentBefore });
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, isGit: true, lines, content: contentBefore, userName }));
+    } catch (err: any) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: false, isGit: true, lines: [], error: err.message }));
+    }
+    return true;
+  }
+
+  // ---------------- Hunk stage / unstage / revert (the hunk containing `line`) ----------------
+  if (pathname === '/api/git/hunk') {
+    const { repoPath, file, line, action } = await getBody();
+    const gitDir = findGitRoot(repoPath || '') || repoPath;
+    const fail = (status: number, output: string) => { res.writeHead(status); res.end(JSON.stringify({ success: false, output })); return true; };
+    if (!gitDir || !['stage', 'unstage', 'revert'].includes(action) || !Number.isInteger(line) || line < 1) return fail(400, 'Invalid request');
+    const abs = path.resolve(gitDir, String(file || ''));
+    if (!insidePath(gitDir, abs) || abs === path.resolve(gitDir)) return fail(400, 'Invalid file');
+    assertWritable(abs);
+    const rel = path.relative(gitDir, abs).replace(/\\/g, '/');
+    const diff = await runGitResult(['diff', '-U0', '--no-color', '--no-ext-diff', ...(action === 'unstage' ? ['--cached'] : []), '--', rel], gitDir);
+    if (!diff.ok) return fail(200, (diff.err || diff.out).trim() || 'git diff failed');
+    const at = diff.out.indexOf('\n@@');
+    if (at < 0) return fail(200, action === 'unstage' ? 'No staged changes in this file' : 'No unstaged changes in this file (add untracked files first)');
+    const header = diff.out.slice(0, at + 1);
+    const hit = diff.out.slice(at + 1).split(/^(?=@@ )/m).find((h) => {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(h);
+      if (!m) return false;
+      const start = Number(m[1]), len = m[2] === undefined ? 1 : Number(m[2]);
+      return len === 0 ? (line === start || line === start + 1) : (line >= start && line < start + len);
+    });
+    if (!hit) return fail(200, 'No change at the cursor line');
+    const patch = header + (hit.endsWith('\n') ? hit : hit + '\n');
+    const args = action === 'stage' ? ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn']
+      : action === 'unstage' ? ['apply', '-R', '--cached', '--unidiff-zero', '--whitespace=nowarn']
+      : ['apply', '-R', '--unidiff-zero', '--whitespace=nowarn'];
+    if (action === 'revert') await snapshotExisting(abs, 'Before revert hunk');   // Local History = undo
+    const r = await runGitWithInput(args, gitDir, patch);
+    if (r.ok && action === 'revert') notifyWatchedFiles([{ path: abs, type: 2 }]);
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: r.ok, output: (r.out + r.err).trim() }));
+    return true;
+  }
+
+  return false;
+}
