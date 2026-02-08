@@ -398,3 +398,113 @@ export async function handleLspRoutes({ res, url, pathname, getBody }: RouteCont
         }
         notice('error', r.error);                 // then fall back to the language server
       }
+    }
+    const result = await lspFormat(language, filePath, code, workspacePath, options, range);
+    res.writeHead(200);
+    res.end(JSON.stringify(result));
+    return true;
+  }
+
+  // Symbol Rename (Shift+F6)
+  if (pathname === '/api/lsp/rename') {
+    const body = await getBody();
+    const { language, filePath, code, line, column, newName, workspacePath } = body;
+    const result = await lspRename(language, filePath, code, line, column, newName, workspacePath);
+    res.writeHead(200);
+    res.end(JSON.stringify(result));
+    return true;
+  }
+
+  // Unresolved References & Quick Fix Diagnostics (/api/lsp/unresolved)
+  if (pathname === '/api/lsp/unresolved') {
+    const body = await getBody();
+    const { language, code, filePath, workspacePath } = body;
+    if (isLspReady(language, filePath, workspacePath)) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, unresolved: [], lspActive: true }));
+      return true;
+    }
+    if (isLspStarting(language, filePath, workspacePath)) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, unresolved: [], pending: true }));
+      return true;
+    }
+    const unresolved = detectUnresolvedSymbols(language, code, filePath, workspacePath);
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, unresolved }));
+    return true;
+  }
+
+  // Find Usages / References (Alt+F7)
+  if (pathname === '/api/lsp/references') {
+    const body = await getBody();
+    const { word, language, filePath, code, line, column, workspacePath } = body;
+    if (language && filePath && code && typeof line === 'number' && typeof column === 'number') {
+      const lspRef = await lspReferences(language, filePath, code, line, column, workspacePath);
+      if (lspRef.success && lspRef.references.length > 0) {
+        for (const r of lspRef.references) if (r.filePath) allowRead(r.filePath);
+        res.writeHead(200);
+        res.end(JSON.stringify({ success: true, references: lspRef.references }));
+        return true;
+      }
+    }
+    if (isLspReady(language, filePath, workspacePath)) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ success: true, references: [] }));
+      return true;
+    }
+    let references: Array<{ filePath: string; line: number; column: number; lineContent: string; relPath: string }> = [];
+    if (word && workspacePath && !isBroadRoot(workspacePath)) {
+      // async, time-sliced scan with word boundaries
+      const esc = String(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      references = await searchWorkspaceFiles(workspacePath, `(?<![\\w$])${esc}(?![\\w$])`, true, true, undefined, 100);
+      for (const r of references) if (r.filePath) allowRead(r.filePath);
+    }
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, references }));
+    return true;
+  }
+
+  // LSP File Diagnostics
+  if (pathname === '/api/lsp/diagnostics') {
+    const filePath = url.searchParams.get('filePath') || '';
+    const diagnostics = getFileDiagnostics(filePath);
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, diagnostics }));
+    return true;
+  }
+
+  // LSP Servers Health Status
+  if (pathname === '/api/lsp/status') {
+    const wsParam = url.searchParams.get('workspacePath') || '';
+    const workspacePath = wsParam || process.cwd();
+    if (wsParam && !warmedFromStatus.has(wsParam)) {      // two windows polling alternately used to flip activeWorkspace and re-run detection every poll
+      try {
+        const trusted = assertTrusted(wsParam, 'inspect');
+        warmedFromStatus.add(wsParam);
+        if (!getActiveWorkspace()) setActiveWorkspace(trusted);
+        warmupWorkspace(trusted);
+      } catch { /* not opened / granted yet: the next poll retries */ }
+    }
+    const servers = getLspServersStatus(workspacePath);
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, servers }));
+    return true;
+  }
+
+  // ---------------- C/C++ header <-> source ----------------
+  if (pathname === '/api/lsp/switchSourceHeader') {
+    const { filePath, code, workspacePath } = await getBody();
+    const abs = assertReadable(String(filePath || ''));
+    const ws = typeof workspacePath === 'string' && workspacePath ? workspacePath : getActiveWorkspace();
+    let target: string | null = null;
+    try { target = await lspSwitchSourceHeader(abs, ws, typeof code === 'string' ? code : undefined); } catch {}
+    if (!target || !fs.existsSync(target)) target = await siblingSourceHeader(abs, ws);
+    if (target) allowRead(target);
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, found: !!target, filePath: target }));
+    return true;
+  }
+
+  return false;
+}
