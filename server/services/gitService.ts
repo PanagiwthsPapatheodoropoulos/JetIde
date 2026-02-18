@@ -398,3 +398,67 @@ export function parseGitStatus(statusOutput: string, _branchesOutput: string, gi
       fileStatuses[normAbs.replace(/\/$/, '')] = status;
       fileStatuses[winAbs.replace(/\\$/, '')] = status;
     }
+  };
+
+  const tokens = statusOutput.split('\0');          // -z: NUL separated, never quoted; renames are "XY new\0old\0"
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    if (entry.startsWith('##')) {
+      const m = entry.match(/^##\s+(?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.(\S+))?(?:\s+\[(.*)\])?$/);
+      if (m) {
+        branch = m[1].startsWith('HEAD (no branch)') ? 'HEAD' : m[1];
+        upstream = m[2] || '';
+        ahead = Number(/ahead (\d+)/.exec(m[3] || '')?.[1] ?? 0);
+        behind = Number(/behind (\d+)/.exec(m[3] || '')?.[1] ?? 0);
+      }
+      continue;
+    }
+    if (!/^[ MADRCU?!]{2} /.test(entry)) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const rawPath = entry.slice(3).replace(/[\\/]+$/, '');
+    const origPath = (x === 'R' || x === 'C' || y === 'R' || y === 'C' ? tokens[++i] || '' : '').replace(/[\\/]+$/, '');
+
+    const isConflicted = /^(DD|AU|UD|UA|DU|AA|UU)$/.test(x + y);
+    if (isConflicted) conflicted.add(rawPath);
+    if (isInternal(rawPath)) continue;
+
+    let status: St = isConflicted ? 'conflicted' : 'modified';
+    if (x === '?' || y === '?') status = 'untracked';
+    else if (x === '!' || y === '!') status = 'ignored';
+    else if (x === 'A' || y === 'A' || x === 'R' || x === 'C') status = 'added';
+    else if (x === 'D' || y === 'D') status = 'deleted';
+
+    if (status === 'untracked') unversioned.add(rawPath);
+    else if (status !== 'ignored') changes.add(rawPath);
+
+    if (x !== ' ' && x !== '?' && x !== '!') staged.add(rawPath);
+    if (y !== ' ' && y !== '!') unstaged.add(rawPath);
+    else if (x === '?') unstaged.add(rawPath);
+
+    mark(rawPath, status);
+    if (origPath && x !== 'C' && y !== 'C') {          // a rename also deletes the old path: list it so it can be committed / rolled back too
+      renames[rawPath] = origPath;
+      if (!isInternal(origPath)) { changes.add(origPath); staged.add(origPath); mark(origPath, 'deleted'); }
+    }
+  }
+
+  return {
+    branch,
+    repoName: path.basename(gitDir),
+    repoPath: gitDir,
+    staged: [...staged],
+    unstaged: [...unstaged],
+    changes: [...changes],
+    unversioned: [...unversioned],
+    conflicted: [...conflicted],
+    renames,
+    fileStatuses,
+    ahead,
+    behind,
+    upstream,
+    remotes: readGitRemotesFromConfig(gitDir),
+    hasChanges: staged.size > 0 || unstaged.size > 0 || unversioned.size > 0,
+  };
+}
