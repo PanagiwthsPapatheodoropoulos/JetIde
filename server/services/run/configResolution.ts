@@ -398,3 +398,187 @@ function detectEditorConfigs(dirPath: string): Array<{ name: string; command: st
               args: Array.isArray(c.args) ? c.args : (c.program && cmd ? [c.program] : []),
               cwd: c.cwd ? path.resolve(dirPath, c.cwd) : dirPath,
             });
+          }
+        }
+      }
+    } catch {}
+  }
+  const tasksPath = path.join(dirPath, '.vscode', 'tasks.json');
+  if (fs.existsSync(tasksPath)) {
+    try {
+      const text = fs.readFileSync(tasksPath, 'utf-8');
+      const data = JSON.parse(stripJsonc(text));
+      for (const t of Array.isArray(data.tasks) ? data.tasks : []) {
+        if (t.label && t.command) {
+          out.push({
+            name: `task: ${t.label}`,
+            command: t.command,
+            args: Array.isArray(t.args) ? t.args : [],
+            cwd: t.options?.cwd ? path.resolve(dirPath, t.options.cwd) : dirPath,
+          });
+        }
+      }
+    } catch {}
+  }
+  return out;
+}
+
+export function detectAllWorkspaceConfigs(dirPath: string): Array<{ name: string; command: string; args: string[]; cwd: string; [key: string]: any }> {
+  const configs: Array<{ name: string; command: string; args: string[]; cwd: string; [key: string]: any }> = [];
+
+  try {
+    if (!fs.existsSync(dirPath)) return configs;
+    configs.push(...detectEditorConfigs(dirPath));
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+
+    // Root-level checks
+    const files = entries.filter(e => !e.isDirectory()).map(e => e.name);
+    const fileSet = new Set(files.map(f => f.toLowerCase()));
+
+    // 1. Maven / Spring Boot Root
+    if (fileSet.has('pom.xml')) {
+      const mvnCmd = mvnWrapper(dirPath);
+      const mvRoot = mavenRunArgs(dirPath);
+      configs.push({
+        name: `${mvRoot.label}: ${path.basename(dirPath)}`,
+        type: 'maven',
+        command: mvnCmd,
+        goals: mvRoot.args.join(' '),
+        args: [],
+        cwd: dirPath,
+      });
+    }
+
+    // 1b. Gradle root
+    if (fileSet.has('build.gradle') || fileSet.has('build.gradle.kts')) {
+      const gr = gradleRunArgs(dirPath);
+      configs.push({
+        name: `${gr.label}: ${path.basename(dirPath)}`,
+        type: 'gradle',
+        command: gradleWrapper(dirPath),
+        gradleTasks: gr.args.join(' '),
+        args: [],
+        cwd: dirPath,
+      });
+    }
+
+    // 2. Node.js Root
+    if (fileSet.has('package.json')) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(dirPath, 'package.json'), 'utf-8'));
+        if (pkg.scripts) {
+          const pm = packageManagerFor(dirPath);
+          const label = pkg.name || path.basename(dirPath);
+          const order = ['dev', 'start', 'serve', 'build', 'test', 'lint'];
+          const names = Object.keys(pkg.scripts).sort((a, b) => ((order.indexOf(a) + 1) || 99) - ((order.indexOf(b) + 1) || 99));
+          for (const s of names.slice(0, 25)) {
+            configs.push({
+              name: `${pm.cmd} ${s} (${label})`,
+              type: 'npm',
+              command: pm.cmd,
+              packageManager: pm.cmd as any,
+              npmScript: s,
+              args: [],
+              cwd: dirPath,
+            });
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Cargo Root
+    if (fileSet.has('cargo.toml')) {
+      configs.push({
+        name: `cargo run (${path.basename(dirPath)})`,
+        command: 'cargo',
+        args: ['run'],
+        cwd: dirPath,
+      });
+    }
+
+    // 4. Docker Compose
+    if (fileSet.has('docker-compose.yml') || fileSet.has('docker-compose.yaml')) {
+      configs.push({
+        name: `Docker Compose (${path.basename(dirPath)})`,
+        type: 'docker',
+        command: 'docker',
+        dockerMode: 'compose',
+        composeFile: fileSet.has('docker-compose.yml') ? 'docker-compose.yml' : 'docker-compose.yaml',
+        args: [],
+        cwd: dirPath,
+      });
+    }
+
+    // 4b. Android / Flutter / React Native apps (first, so a mobile project selects its app by default)
+    configs.unshift(...(detectMobileConfigs(dirPath) as any[]));
+
+    // 5. Python entrypoints in root
+    for (const f of files) {
+      if (f.endsWith('.py')) {
+        configs.push({
+          name: `Python: ${f}`,
+          type: 'python',
+          command: pythonCommand(dirPath),
+          pythonMode: 'script',
+          file: f,
+          args: [],
+          cwd: dirPath,
+        });
+      }
+    }
+
+    // 6. Subdirectory modules (e.g. multi-service Maven / Node apps like service-gateway, service-ingestor)
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      if (ent.name.startsWith('.') || isExcludedDir(ent.name, dirPath)) continue;
+
+      const subPath = path.join(dirPath, ent.name);
+      try {
+        const subFiles = fs.readdirSync(subPath);
+        const subSet = new Set(subFiles.map(f => f.toLowerCase()));
+
+        if (subSet.has('pom.xml')) {
+          const mvnCmd = mvnWrapper(subPath, dirPath);
+          const mvSub = mavenRunArgs(subPath);
+          configs.push({
+            name: `${mvSub.label}: ${ent.name}`,
+            type: 'maven',
+            command: mvnCmd,
+            goals: mvSub.args.join(' '),
+            args: [],
+            cwd: subPath,
+          });
+        } else if (subSet.has('build.gradle') || subSet.has('build.gradle.kts')) {
+          const gr = gradleRunArgs(subPath);
+          configs.push({
+            name: `${gr.label}: ${ent.name}`,
+            type: 'gradle',
+            command: gradleWrapper(subPath, dirPath),
+            gradleTasks: gr.args.join(' '),
+            args: [],
+            cwd: subPath,
+          });
+        } else if (subSet.has('package.json')) {
+          configs.push({
+            name: `npm run dev (${ent.name})`,
+            type: 'npm',
+            command: 'npm',
+            packageManager: 'npm',
+            npmScript: 'dev',
+            args: [],
+            cwd: subPath,
+          });
+        } else if (subSet.has('cargo.toml')) {
+          configs.push({
+            name: `cargo run (${ent.name})`,
+            command: 'cargo',
+            args: ['run'],
+            cwd: subPath,
+          });
+        }
+      } catch {}
+    }
+  } catch {}
+
+  return configs;
+}
