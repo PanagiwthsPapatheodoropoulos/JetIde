@@ -398,3 +398,127 @@ async fn health() -> Json<Value> {
         '.gitignore': `target/\n`,
       };
     },
+  },
+  {
+    id: 'go-cli',
+    name: 'Go Console / CLI Module',
+    language: 'go',
+    category: 'Go',
+    description: 'Go module with CLI entry point ready for go run and go build.',
+    icon: 'go',
+    entryFile: 'main.go',
+    optionsSchema: [
+      {
+        id: 'goVersion',
+        label: 'Go Version',
+        type: 'select',
+        default: '1.23',
+        options: [
+          { value: '1.23', label: 'Go 1.23 (Latest)' },
+          { value: '1.22', label: 'Go 1.22 (Stable)' },
+          { value: '1.21', label: 'Go 1.21' },
+        ],
+      },
+      {
+        id: 'modulePath',
+        label: 'Module Path',
+        type: 'text',
+        default: '${projectName}',
+        description: 'e.g. github.com/user/repo or my-app',
+      },
+    ],
+    files: (projectName, options = {}) => {
+      const goVer = options.goVersion || '1.23';
+      let mod = (options.modulePath || projectName).replace('${projectName}', projectName).trim();
+      if (!mod) mod = slug(projectName);
+      return {
+        'go.mod': `module ${mod}\n\ngo ${goVer}\n`,
+        'main.go': `package main
+
+import (
+\t"fmt"
+)
+
+func main() {
+\tfmt.Printf("Hello from %s (Go %s)!\\n", "${projectName}", "${goVer}")
+}
+`,
+        '.gitignore': `bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+`,
+      };
+    },
+  },
+  {
+    id: 'go-gin',
+    name: 'Go REST API (Gin)',
+    language: 'go',
+    category: 'Go',
+    description: 'HTTP API with Gin. Dependencies are resolved with go mod tidy.',
+    icon: 'go',
+    entryFile: 'main.go',
+    optionsSchema: [
+      {
+        id: 'goVersion',
+        label: 'Go Version',
+        type: 'select',
+        default: '1.23',
+        options: [
+          { value: '1.23', label: 'Go 1.23 (Latest)' },
+          { value: '1.22', label: 'Go 1.22 (Stable)' },
+          { value: '1.21', label: 'Go 1.21' },
+        ],
+      },
+      {
+        id: 'modulePath',
+        label: 'Module Path',
+        type: 'text',
+        default: '${projectName}',
+      },
+      {
+        id: 'port',
+        label: 'HTTP Port',
+        type: 'text',
+        default: '8080',
+        pattern: '^\\d{1,5}$',
+      },
+    ],
+    files: (projectName, options = {}) => {
+      const goVer = options.goVersion || '1.23';
+      let mod = (options.modulePath || projectName).replace('${projectName}', projectName).trim();
+      if (!mod) mod = slug(projectName);
+      const port = options.port || '8080';
+      return {
+        'go.mod': `module ${mod}\n\ngo ${goVer}\n`,
+        'main.go': `package main
+
+import (
+\t"net/http"
+
+\t"github.com/gin-gonic/gin"
+)
+
+func main() {
+\tr := gin.Default()
+\tr.GET("/", func(c *gin.Context) {
+\t\tc.JSON(http.StatusOK, gin.H{
+\t\t\t"message": "Hello from ${projectName} (Gin / Go ${goVer})!",
+\t\t\t"status":  "online",
+\t\t})
+\t})
+\tr.GET("/health", func(c *gin.Context) {
+\t\tc.JSON(http.StatusOK, gin.H{"status": "ok"})
+\t})
+\tr.Run("127.0.0.1:${port}")
+}
+`,
+        '.gitignore': `bin/\n*.exe\n`,
+      };
+    },
+    postInitCmd: () => ({ cmd: 'go', args: ['mod', 'tidy'] }),
+  },
+];
