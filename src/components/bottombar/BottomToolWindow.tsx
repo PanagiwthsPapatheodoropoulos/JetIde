@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { useIDE } from '../../context/IDEContext';
+import { ensureGranted } from '../../context/IDEContext';
+import { useIDESelect, ideStore } from '../../store/ideStore';
 import { useIsRunning } from '../../store/runStore';
 import { TerminalView } from './TerminalView';
 import { RunConsoleView } from './RunConsoleView';
@@ -8,34 +9,50 @@ import { ProblemsView } from './ProblemsView';
 import { DebugView } from './DebugView';
 import { TestRunnerView } from './TestRunnerView';
 import { DatabaseView } from './DatabaseView';
+import { LogcatView } from './LogcatView';
+import { DevicesView } from './DevicesView';
+import { useAndroid, useAndroidRelevant } from '../../store/androidStore';
 import { useDebugStatus } from '../../store/debugStore';
 import { Minus, Square, X, ChevronUp, ChevronDown } from 'lucide-react';
 import { ActiveBottomTab } from '../../types/ide';
 import { ErrorBoundary } from '../common/ErrorBoundary';
 import { getIdeMarkers, subscribeDiagnostics } from '../../utils/diagnostics';
 import { getCachedLspDiagnostics } from '../../utils/monacoLspBridge';
+import { useLayoutState, setActiveBottomTab, setBottomWindowOpen } from '../../store/layoutStore';
 
 const normFile = (p: string) => (p || '').replace(/\\/g, '/').replace(/^file:\/+/i, '').replace(/^\/(?=[a-zA-Z]:)/, '').toLowerCase();
 
-export const BottomToolWindow: React.FC = () => {
-  const {
-    bottomWindowOpen,
-    setBottomWindowOpen,
-    activeBottomTab,
-    setActiveBottomTab,
-    workspacePath,
-    tabs,
-  } = useIDE();
-  const tabsRef = React.useRef(tabs);
-  tabsRef.current = tabs;
+const BottomToolWindowImpl: React.FC = () => {
+  const { bottomWindowOpen, activeBottomTab } = useLayoutState();
+  const workspacePath = useIDESelect((s) => s.workspacePath);
+  const tabCount = useIDESelect((s) => s.tabs.length);
   const isRunning = useIsRunning();
   const debugStatus = useDebugStatus();
+  const mobileRelevant = useAndroidRelevant();
+  const androidState = useAndroid();
   const [problemCount, setProblemCount] = useState(0);
+  const [dbCount, setDbCount] = useState(0);
+
+  // Detect databases as soon as a project is opened (warms the server cache too), so the tab shows what was found.
+  useEffect(() => {
+    if (!workspacePath) { setDbCount(0); return; }
+    let cancelled = false;
+    const probe = () => {
+      ensureGranted(workspacePath)
+        .then(() => fetch(`/api/dev/db/detect?path=${encodeURIComponent(workspacePath)}`))
+        .then((r) => r.json())
+        .then((d) => { if (!cancelled && d?.success && Array.isArray(d.connections)) setDbCount(d.connections.length); })
+        .catch(() => {});
+    };
+    probe();
+    window.addEventListener('jetide:backend-up', probe);
+    return () => { cancelled = true; window.removeEventListener('jetide:backend-up', probe); };
+  }, [workspacePath]);
 
   useEffect(() => {
     const update = () => {
       let n = getIdeMarkers().filter((m) => m.severity >= 4).length;
-      const open = new Set(tabsRef.current.map((t) => normFile(t.path)));
+      const open = new Set((ideStore.get()?.tabs || []).map((t) => normFile(t.path)));
       const ws = normFile(workspacePath).replace(/\/+$/, '');
       for (const { filePath, diagnostics } of getCachedLspDiagnostics()) {   // same rule as the Problems list
         const k = normFile(filePath);
@@ -46,7 +63,7 @@ export const BottomToolWindow: React.FC = () => {
     };
     update();
     return subscribeDiagnostics(update);
-  }, [workspacePath, tabs.length]);
+  }, [workspacePath, tabCount]);
 
   // debugClient.start() fires this: reveal the Debug tab when a session begins
   useEffect(() => {
@@ -56,7 +73,7 @@ export const BottomToolWindow: React.FC = () => {
     };
     window.addEventListener('jetide:show-debug', show);
     return () => window.removeEventListener('jetide:show-debug', show);
-  }, [setActiveBottomTab, setBottomWindowOpen]);
+  }, []);
 
   // "Run Tests" from the project tree: reveal the Tests tab, TestRunnerView picks the request up
   useEffect(() => {
@@ -68,7 +85,7 @@ export const BottomToolWindow: React.FC = () => {
     };
     window.addEventListener('jetide:run-tests', run);
     return () => window.removeEventListener('jetide:run-tests', run);
-  }, [setActiveBottomTab, setBottomWindowOpen]);
+  }, []);
 
   const [isExpanded, setIsExpanded] = useState(false);
   const [height, setHeight] = useState<number>(() => {
@@ -126,14 +143,20 @@ export const BottomToolWindow: React.FC = () => {
     }, 50);
   };
 
-  const bottomTabs: Array<{ id: ActiveBottomTab; label: string; badge?: string; hasDot?: boolean }> = [
+  const bottomTabs: Array<{ id: ActiveBottomTab; label: string; badge?: string; info?: boolean; hasDot?: boolean }> = [
     { id: 'terminal', label: 'Terminal' },
     { id: 'run', label: 'Run', hasDot: isRunning },
     { id: 'debug', label: 'Debug', hasDot: debugStatus !== 'idle' },
     { id: 'git', label: 'Git' },
     { id: 'problems', label: 'Problems', badge: problemCount > 0 ? String(problemCount) : undefined },
     { id: 'tests', label: 'Tests' },
-    { id: 'database', label: 'Database' },
+    { id: 'database', label: 'Database', badge: dbCount > 0 ? String(dbCount) : undefined, info: true },
+    ...(mobileRelevant
+      ? [
+        { id: 'logcat' as ActiveBottomTab, label: 'Logcat' },
+        { id: 'devices' as ActiveBottomTab, label: 'Devices', hasDot: androidState.devices.some((d) => d.state === 'device') },
+      ]
+      : []),
   ];
 
   return (
@@ -172,7 +195,7 @@ export const BottomToolWindow: React.FC = () => {
                 )}
                 <span>{tab.label}</span>
                 {tab.badge && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-jb-red/20 text-jb-red text-[10px] font-bold">
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${tab.info ? 'bg-jb-blue/20 text-jb-blue' : 'bg-jb-red/20 text-jb-red'}`}>
                     {tab.badge}
                   </span>
                 )}
@@ -220,7 +243,10 @@ export const BottomToolWindow: React.FC = () => {
         {activeBottomTab === 'problems' && <ProblemsView />}
         {activeBottomTab === 'tests' && <ErrorBoundary><TestRunnerView /></ErrorBoundary>}
         {activeBottomTab === 'database' && <ErrorBoundary><DatabaseView /></ErrorBoundary>}
+        {activeBottomTab === 'logcat' && <ErrorBoundary><LogcatView /></ErrorBoundary>}
+        {activeBottomTab === 'devices' && <ErrorBoundary><DevicesView /></ErrorBoundary>}
       </div>
     </div>
   );
 };
+export const BottomToolWindow = React.memo(BottomToolWindowImpl);

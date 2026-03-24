@@ -398,3 +398,193 @@ export const AiChatView: React.FC<AiChatViewProps> = ({ isRightPanel, onCollapse
       return;
     }
     let original = '';
+    try {
+      const d = await (await fetch(`/api/fs/read?path=${encodeURIComponent(abs)}`)).json();
+      if (d.success) original = d.content;
+    } catch {}
+    window.dispatchEvent(
+      new CustomEvent('jetide:compare', {
+        detail: {
+          originalTitle: 'Current',
+          originalText: original,
+          modifiedTitle: `AI Proposal: ${rel}`,
+          modifiedText: code,
+          language: detectLanguage(rel),
+          filePath: abs,
+        },
+      })
+    );
+  };
+
+  return (
+    <div className="flex flex-col h-full w-full bg-jb-bg text-[12.5px] font-sans overflow-hidden relative">
+      {/* 1. HEADER */}
+      <div className="h-8 px-3 flex items-center justify-between border-b border-jb-border/70 bg-jb-sidebar shrink-0 select-none">
+        <div className="flex items-center gap-2 overflow-hidden">
+          <div className="flex items-center gap-1.5 text-white font-medium text-[12px]">
+            <Bot className="w-4 h-4 text-jb-blue" />
+            <span>AI Assistant</span>
+          </div>
+
+          {activePreset && (
+            <span
+              className="text-[10px] px-1.5 py-0.5 rounded bg-jb-panel border border-jb-border text-jb-textMuted font-mono truncate max-w-[110px]"
+              title={`Provider: ${activePreset.name} | Model: ${cfg.model}`}
+            >
+              {activePreset.name.replace('Google ', '')}
+            </span>
+          )}
+
+          {/* Project Badge: Capturing opened project and all its subfolders */}
+          <span
+            className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40 font-mono truncate max-w-[140px]"
+            title={`Opened Project: ${projectName} (capturing all subfolders & modules: backend, ai_service, etc.)`}
+          >
+            📁 {projectName}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {/* New Chat Button */}
+          <button
+            onClick={startNewThread}
+            className="p-1 rounded text-jb-textDim hover:text-white hover:bg-jb-hover"
+            title="Start new conversation thread"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+
+          {/* History Button */}
+          <button
+            onClick={() => setShowHistory((v) => !v)}
+            className={`p-1 rounded transition-colors ${
+              showHistory
+                ? 'bg-jb-panel text-white'
+                : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
+            }`}
+            title="Chat history sessions"
+          >
+            <History className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Delete Current Conversation */}
+          <button
+            onClick={handleDeleteCurrentThread}
+            className="p-1 rounded text-jb-textDim hover:text-rose-400 hover:bg-jb-hover transition-colors"
+            title="Delete this conversation"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+
+          {/* AI Settings */}
+          <button
+            onClick={() => setShowCfg((v) => !v)}
+            className={`p-1 rounded hover:bg-jb-hover transition-colors ${
+              !cfg.hasKey ? 'text-amber-400 animate-pulse' : 'text-jb-textDim hover:text-white'
+            }`}
+            title="Configure AI model & keys"
+          >
+            <Cog className="w-3.5 h-3.5" />
+          </button>
+
+          {isRightPanel && onCollapse && (
+            <button
+              onClick={onCollapse}
+              className="p-1 rounded text-jb-textDim hover:text-white hover:bg-jb-hover ml-1"
+              title="Close panel (Ctrl+\)"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 2. CHAT HISTORY SLIDE-OVER DRAWER */}
+      {showHistory && (
+        <ChatHistoryDrawer
+          threads={threads}
+          activeThreadId={activeThreadId}
+          onStartNewThread={startNewThread}
+          onClose={() => setShowHistory(false)}
+          onSwitchThread={switchThread}
+          onDeleteThread={deleteThread}
+          onClearAllHistory={clearAllHistory}
+        />
+      )}
+
+      {/* 3. SETTINGS PANEL (Collapsible) */}
+      {showCfg && (
+        <AiSettingsPanel
+          cfg={cfg}
+          setCfg={setCfg}
+          activePreset={activePreset}
+          inline={inline}
+          setInline={setInline}
+          onApplyPreset={applyPreset}
+          onSave={saveCfg}
+        />
+      )}
+
+      {/* 4. CONTEXT SWITCHES BAR */}
+      <div className="px-3 py-1 bg-jb-sidebar/40 border-b border-jb-border/50 flex items-center justify-between text-[11px] text-jb-textMuted shrink-0 select-none">
+        <div className="flex items-center gap-2.5">
+          <label className="flex items-center gap-1 cursor-pointer hover:text-jb-text" title="Include the active open file in context">
+            <input
+              type="checkbox"
+              className="accent-jb-blue w-3 h-3"
+              checked={useActive}
+              onChange={(e) => setUseActive(e.target.checked)}
+            />
+            <span>Active file</span>
+          </label>
+          <label className="flex items-center gap-1 cursor-pointer hover:text-jb-text" title="Automatically scan entire project and all subfolders">
+            <input
+              type="checkbox"
+              className="accent-jb-blue w-3 h-3"
+              checked={useIndex}
+              onChange={(e) => setUseIndex(e.target.checked)}
+            />
+            <span>All subfolders</span>
+          </label>
+        </div>
+        <div className="text-[10px] text-jb-textDim font-mono">
+          Type <span className="text-jb-blue">@</span> for context
+        </div>
+      </div>
+
+      {/* 5. CHAT MESSAGES STREAM */}
+      <MessageList
+        msgs={msgs}
+        projectName={projectName}
+        copiedIndex={copiedIndex}
+        err={err}
+        endRef={endRef}
+        onSetInput={setInput}
+        onCopyText={copyText}
+        onDeleteMessage={deleteMessage}
+        onApply={apply}
+      />
+
+      {/* 6-8. ATTACHED PILLS, MENTIONS, INPUT DOCK */}
+      <ChatInputDock
+        projectName={projectName}
+        isRightPanel={isRightPanel}
+        busy={busy}
+        input={input}
+        setInput={setInput}
+        textareaRef={textareaRef}
+        attachedPills={attachedPills}
+        mentionQuery={mentionQuery}
+        setMentionQuery={setMentionQuery}
+        mentionItems={mentionItems}
+        selectedMentionIndex={selectedMentionIndex}
+        setSelectedMentionIndex={setSelectedMentionIndex}
+        onInputChange={handleInputChange}
+        onSelectMention={selectMention}
+        onRemovePill={removePill}
+        onSend={() => void send()}
+        onStop={() => abortRef.current?.abort()}
+      />
+    </div>
+  );
+};
