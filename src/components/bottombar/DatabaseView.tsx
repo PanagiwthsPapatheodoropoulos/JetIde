@@ -1,78 +1,274 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Database, Play, Plus } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Editor, { OnMount } from '@monaco-editor/react';
+import { Play, RefreshCw } from 'lucide-react';
 import { useIDE } from '../../context/IDEContext';
 import { postJson } from '../../utils/api';
 import { promptDialog } from '../../utils/dialogs';
+import { MONACO_THEME } from '../../theme/themeManager';
+import {
+  buildTableSql,
+  Conn,
+  Engine,
+  hashResult,
+  MODEL_PATH,
+  normalizeManual,
+  quoteIdent,
+  reconcile,
+  redact,
+  Result,
+  SchemaResponse,
+  sleep,
+  sqlLit,
+  StagedChange,
+  TableInfo,
+  TableKeys,
+} from './database/sqlUtils';
+import { registerSqlCompletions } from './database/sqlCompletions';
+import { DatabaseSidebar } from './database/DatabaseSidebar';
+import { ResultsTable } from './database/ResultsTable';
 
-type Engine = 'sqlite' | 'postgres' | 'mysql';
-interface Conn { id: string; label: string; engine: Engine; target: string; secret?: boolean }
-interface Result { columns: string[]; rows: unknown[][]; message?: string; ms?: number; truncated?: boolean }
-
-const quoteIdent = (e: Engine, name: string): string => {
-  const q = (p: string) => /^[A-Za-z_]\w*$/.test(p) ? p : e === 'mysql' ? '`' + p.replace(/`/g, '``') + '`' : '"' + p.replace(/"/g, '""') + '"';
-  return e === 'sqlite' ? q(name) : name.split('.').map(q).join('.');
-};
-
-const redact = (url: string) => url.replace(/(:\/\/[^@/]*):[^@/]*@/, '$1:***@');
-
+// ----------------------------------------------------------------------------------------------------------------
 export const DatabaseView: React.FC = () => {
   const { workspacePath } = useIDE();
   const storeKey = `jetide_db_${workspacePath}`;
+  const selKey = `jetide_db_sel_${workspacePath}`;
+
   const [detected, setDetected] = useState<Conn[]>([]);
   const [manual, setManual] = useState<Conn[]>([]);
+  const [detecting, setDetecting] = useState(true);
   const [selId, setSelId] = useState('');
+
+  // The editor buffer is the USER's: nothing but typing / explicit actions ever writes it.
   const [sql, setSql] = useState('');
   const [readOnly, setReadOnly] = useState(true);
-  const [result, setResult] = useState<Result | null>(null);
-  const [tables, setTables] = useState<Array<{ name: string; type: string }>>([]);
-  const [err, setErr] = useState('');
+  const [view, setView] = useState<'query' | 'table'>('query');
+  const [queryResult, setQueryResult] = useState<Result | null>(null);
+  const [tableResult, setTableResult] = useState<Result | null>(null);
+  const [queryErr, setQueryErr] = useState('');
+  const [tableErr, setTableErr] = useState('');
+  const [schemaErr, setSchemaErr] = useState('');
+  const [tables, setTables] = useState<TableInfo[]>([]);
+  const [databases, setDatabases] = useState<string[]>([]);
+  const [database, setDatabase] = useState('');
   const [busy, setBusy] = useState(false);
   const [newEngine, setNewEngine] = useState<Engine>('postgres');
   const [newTarget, setNewTarget] = useState('');
+  const [diag, setDiag] = useState('');
+  const runDiagnostics = async () => {
+    setDiag('Running…');
+    try {
+      const d = await (await fetch(`/api/dev/db/diagnose?path=${encodeURIComponent(workspacePath)}`)).json();
+      setDiag(JSON.stringify(d, null, 2));
+    } catch (e: any) { setDiag(`Diagnostics failed: ${e?.message || e}`); }
+  };
 
+  const [selectedTable, setSelectedTable] = useState<string | null>(null);
+  const [sortCol, setSortCol] = useState<string | null>(null);
+  const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('ASC');
+  const [page, setPage] = useState(0);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [startingContainer, setStartingContainer] = useState(false);
+  const [stoppingContainer, setStoppingContainer] = useState(false);
+  // edits / deletes waiting for "Submit" (applied together in ONE transaction)
+  const [stageEdits, setStageEdits] = useState(true);
+  const [staged, setStaged] = useState<StagedChange[]>([]);
+
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+
+  // ---- manual connections (passwords are never stored) ----
   useEffect(() => {
     try {
       const saved: Conn[] = JSON.parse(localStorage.getItem(storeKey) || '[]');
       setManual(saved.map((c) => ({ ...c, target: redact(c.target) })));
     } catch { setManual([]); }
   }, [storeKey]);
-  useEffect(() => {
-    if (!workspacePath) return;
-    fetch(`/api/dev/db/detect?path=${encodeURIComponent(workspacePath)}`).then((r) => r.json()).then((d) => d.success && setDetected(d.connections)).catch(() => {});
-  }, [workspacePath]);
-  const conns = useMemo(() => [...detected, ...manual], [detected, manual]);
-  const cur = conns.find((c) => c.id === selId) ?? conns[0];
 
-  const withSecret = useCallback(async <T,>(action: () => Promise<T>): Promise<T> => {
-    try { return await action(); }
-    catch (e: any) {
-      if (e?.status !== 409 || !e?.data?.needSecret || !cur) throw e;
-      const pw = await promptDialog(`Password for ${cur.label}:`, '', { secret: true });
-      if (pw == null) throw new Error('Password entry cancelled');
-      const targetWithPw = cur.target.replace('***', encodeURIComponent(pw));
-      await postJson('/api/dev/db/connect', { id: cur.id, target: targetWithPw });
-      return await action();
-    }
-  }, [cur]);
-
-  const loadSchema = useCallback(() => {
-    if (!cur) { setTables([]); return; }
-    withSecret(() =>
-      postJson<{ tables: Array<{ name: string; type: string }> }>('/api/dev/db/schema', { id: cur.id, engine: cur.engine, target: cur.target })
-    ).then((d) => setTables(d.tables)).catch((e) => { setTables([]); setErr(e.message); });
-  }, [cur, withSecret]);
-  useEffect(() => { setErr(''); loadSchema(); }, [loadSchema]);
-
-  const exec = async () => {
-    if (!cur || !sql.trim() || busy) return;
-    setBusy(true); setErr('');
+  // ---- detection polling: identity-stable, in-flight guarded, paused while the window is hidden ----
+  const fetchingRef = useRef(false);
+  const fetchConnections = useCallback(async (force = false) => {
+    if (fetchingRef.current || (!force && document.hidden)) return;
+    fetchingRef.current = true;
     try {
-      setResult(await withSecret(() =>
-        postJson<Result>('/api/dev/db/query', { id: cur.id, engine: cur.engine, target: cur.target, sql, readOnly })
-      ));
-      if (!readOnly) loadSchema();
+      const q = workspacePath ? `?path=${encodeURIComponent(workspacePath)}` : '';
+      const d = await (await fetch(`/api/dev/db/detect${q}`)).json();
+      if (mountedRef.current && d.success && Array.isArray(d.connections)) setDetected((prev) => reconcile(prev, d.connections as Conn[]));
+    } catch {} finally {
+      fetchingRef.current = false;
+      if (mountedRef.current) setDetecting(false);
     }
-    catch (e: any) { setErr(e.message); setResult(null); } finally { setBusy(false); }
+  }, [workspacePath]);
+
+  useEffect(() => {
+    setDetected([]);
+    setDetecting(true);
+    setSelId('');
+    void fetchConnections(true);
+    const interval = setInterval(() => void fetchConnections(), 8000);
+    const onFocus = () => void fetchConnections(true);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('jetide:backend-up', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('jetide:backend-up', onFocus);
+    };
+  }, [fetchConnections]);
+
+  const conns = useMemo(() => [...detected, ...manual], [detected, manual]);
+
+  useEffect(() => {
+    if (!conns.length || (selId && conns.some((c) => c.id === selId))) return;
+    let saved = '';
+    try { saved = localStorage.getItem(selKey) || ''; } catch {}
+    const pick = conns.find((c) => c.id === saved) || conns.find((c) => c.isDocker && c.running !== false) || conns.find((c) => c.isDocker) || conns[0];
+    setSelId(pick.id);
+  }, [conns, selId, selKey]);
+
+  const cur = conns.find((c) => c.id === selId);
+  const curRef = useRef<Conn | undefined>(cur);
+  curRef.current = cur;
+  const readOnlyRef = useRef(readOnly); readOnlyRef.current = readOnly;
+  const viewRef = useRef(view); viewRef.current = view;
+  const busyRef = useRef(busy); busyRef.current = busy;
+  const tablesRef = useRef<TableInfo[]>(tables); tablesRef.current = tables;
+  const databaseRef = useRef(database);
+
+  // ---- keys / inline editing / FK traversal ----
+  const [keys, setKeys] = useState<TableKeys | null>(null);
+  const [editing, setEditing] = useState<{ r: number; c: number; value: string } | null>(null);
+  const [tableFilter, setTableFilter] = useState<{ col: string; val: string } | null>(null);
+  const filterRef = useRef<{ col: string; val: string } | null>(null);
+  const keysSeq = useRef(0);
+  /** Stable identity of a row (table + primary-key values); '' when the table has no primary key. */
+  const pkSig = (table: string, columns: string[], row: unknown[]): string =>
+    keys?.pk.length ? `${table}\u0002${keys.pk.map((p) => JSON.stringify(row[columns.indexOf(p)] ?? null)).join('\u0001')}` : '';
+  const stagedMap = useMemo(() => new Map(staged.map((s) => [s.key, s] as const)), [staged]);
+
+  // request sequencing: a slow answer for a previous table / connection can never overwrite a newer one
+  const seqRef = useRef({ query: 0, table: 0, schema: 0 });
+  const queryHashRef = useRef('');
+  const tableHashRef = useRef('');
+  const lastReadQueryRef = useRef('');       // what live refresh re-runs: the last EXECUTED read-only query, never the editor text
+  const unlockedRef = useRef<Set<string>>(new Set());
+
+  // ---- passwords: asked at most once per connection, never mutate polled objects ----
+  const withSecret = useCallback(async <T,>(active: Conn, action: () => Promise<T>): Promise<T> => {
+    const unlock = async () => {
+      const pw = await promptDialog(`Password for ${active.label}:`, '', { secret: true });
+      if (pw == null) throw new Error('Password entry cancelled');
+      await postJson('/api/dev/db/connect', { id: active.id, target: active.target.replace('***', encodeURIComponent(pw)) });
+      unlockedRef.current.add(active.id);
+    };
+    if (active.secret && active.target.includes('***') && !unlockedRef.current.has(active.id)) await unlock();
+    try {
+      return await action();
+    } catch (e: any) {
+      if (e?.status !== 409 || !e?.data?.needSecret) throw e;
+      await unlock();
+      return action();
+    }
+  }, []);
+
+  const call = useCallback(<T,>(path: string, extra: Record<string, unknown>): Promise<T> => {
+    const active = curRef.current;
+    if (!active) return Promise.reject(new Error('No connection selected'));
+    return withSecret(active, () =>
+      postJson<T>(path, { id: active.id, engine: active.engine, target: active.target, database: databaseRef.current || undefined, ...extra }));
+  }, [withSecret]);
+
+  // ---- schema ----
+  const loadSchema = useCallback(async (requestedDb?: string): Promise<'ok' | 'retry' | 'fail'> => {
+    const active = curRef.current;
+    if (!active) { setTables([]); return 'fail'; }
+    const my = ++seqRef.current.schema;
+    try {
+      const d = await call<SchemaResponse>('/api/dev/db/schema', { database: requestedDb ?? (databaseRef.current || undefined) });
+      if (my !== seqRef.current.schema) return 'ok';
+      setTables(d.tables || []);
+      setDatabases(d.databases || []);
+      setSchemaErr('');
+      const used = d.database ?? '';
+      if (used !== databaseRef.current) { databaseRef.current = used; setDatabase(used); }
+      return 'ok';
+    } catch (e: any) {
+      if (my !== seqRef.current.schema) return 'ok';
+      setTables([]);
+      setSchemaErr(e?.message || 'Could not read the schema');
+      return e?.message === 'Password entry cancelled' ? 'fail' : 'retry';
+    }
+  }, [call]);
+
+  /** After "Start": the database needs a few seconds before it accepts connections. */
+  const loadSchemaWithRetry = useCallback(async (attempts: number) => {
+    for (let i = 0; i < attempts; i++) {
+      const r = await loadSchema();
+      if (r !== 'retry' || !mountedRef.current) return;
+      await sleep(1500);
+    }
+  }, [loadSchema]);
+
+  const resetForConnection = useCallback(() => {
+    const s = seqRef.current; s.query++; s.table++; s.schema++;
+    databaseRef.current = '';
+    lastReadQueryRef.current = ''; queryHashRef.current = ''; tableHashRef.current = '';
+    setDatabase(''); setDatabases([]); setTables([]);
+    setSelectedTable(null); setSortCol(null); setSortDir('ASC'); setPage(0);
+    setQueryResult(null); setTableResult(null); setQueryErr(''); setTableErr(''); setSchemaErr(''); setView('query');
+    setStaged([]); setKeys(null);
+  }, []);
+
+  // Reset ONLY when the connection id changes (never on poll churn); reload the schema when a stopped container comes up.
+  const lastConnRef = useRef<{ id: string; running?: boolean } | null>(null);
+  const curId = cur?.id;
+  const curRunning = cur?.running;
+  useEffect(() => {
+    if (!curId) { lastConnRef.current = null; return; }
+    const prev = lastConnRef.current;
+    lastConnRef.current = { id: curId, running: curRunning };
+    if (!prev || prev.id !== curId) {
+      resetForConnection();
+      if (curRunning === false) setSchemaErr('Container is stopped. Press Start to bring it up.');
+      else void loadSchema();
+    } else if (prev.running === false && curRunning !== false) {
+      setSchemaErr('');
+      void loadSchemaWithRetry(8);
+    }
+  }, [curId, curRunning, resetForConnection, loadSchema, loadSchemaWithRetry]);
+
+  const handleFullRefresh = useCallback(async () => {
+    await fetchConnections(true);
+    if (curRef.current?.running !== false) await loadSchema();
+  }, [fetchConnections, loadSchema]);
+
+  const handleStartContainer = async () => {
+    const container = curRef.current?.container;
+    if (!container) return;
+    setStartingContainer(true);
+    setSchemaErr('');
+    try {
+      await postJson('/api/dev/db/container-action', { container, action: 'start' });
+      await fetchConnections(true);                // the running false -> true transition above reloads the schema with retries
+    } catch (e: any) {
+      setSchemaErr(`Failed to start container: ${e.message}`);
+    } finally {
+      setStartingContainer(false);
+    }
+  };
+
+  const handleStopContainer = async () => {
+    const container = curRef.current?.container;
+    if (!container) return;
+    setStoppingContainer(true);
+    setSchemaErr('');
+    try {
+      await postJson('/api/dev/db/container-action', { container, action: 'stop' });
+      await fetchConnections(true);
+    } catch (e: any) {
+      setSchemaErr(`Failed to stop container: ${e.message}`);
+    } finally {
+      setStoppingContainer(false);
+    }
   };
   const addManual = () => {
     if (!newTarget.trim()) return;
