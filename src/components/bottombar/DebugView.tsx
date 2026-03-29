@@ -32,7 +32,7 @@ const VarRow: React.FC<{ v: DebugVar; depth: number; vars: Record<number, DebugV
   );
 };
 
-const WatchRow: React.FC<{ expr: string; stopped: boolean; activeFrame: number; onRemove: () => void }> = ({ expr, stopped, activeFrame, onRemove }) => {
+const WatchRow: React.FC<{ expr: string; stopped: boolean; activeFrame: number; stopToken: unknown; onRemove: () => void }> = ({ expr, stopped, activeFrame, stopToken, onRemove }) => {
   const [result, setResult] = useState<string>('...');
   const [isError, setIsError] = useState(false);
 
@@ -54,7 +54,7 @@ const WatchRow: React.FC<{ expr: string; stopped: boolean; activeFrame: number; 
       }
     });
     return () => { alive = false; };
-  }, [expr, stopped, activeFrame]);
+  }, [expr, stopped, activeFrame, stopToken]);
 
   return (
     <div className="flex items-center justify-between px-2 py-0.5 hover:bg-jb-hover group font-mono text-[12px]">
@@ -114,6 +114,8 @@ export const DebugView: React.FC = () => {
               <span className="text-[11px] font-bold">⇥</span>
             </Btn>
             <Btn title="Restart" onClick={() => debugClient.restart()}><RotateCcw className="w-4 h-4" /></Btn>
+            <Btn title="Thread dump + deadlock check (Java)" onClick={() => (debugClient as any).command('threadDump')}><span className="text-[10px] font-bold">TD</span></Btn>
+            <Btn title="Heap histogram (Java)" onClick={() => (debugClient as any).command('heapHistogram')}><span className="text-[10px] font-bold">HP</span></Btn>
             <Btn title="Stop (Ctrl+F2)" color="text-jb-red" onClick={() => debugClient.command('stop')}><Square className="w-4 h-4" /></Btn>
           </>
         )}
@@ -215,6 +217,7 @@ export const DebugView: React.FC = () => {
                 expr={w}
                 stopped={stopped}
                 activeFrame={d.activeFrame}
+                stopToken={d.frames}
                 onRemove={() => debugClient.removeWatch(w)}
               />
             ))}

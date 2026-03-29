@@ -270,64 +270,365 @@ export const DatabaseView: React.FC = () => {
       setStoppingContainer(false);
     }
   };
+
+  const handleSelectConn = (id: string) => {
+    setSelId(id);
+    try { localStorage.setItem(selKey, id); } catch {}
+  };
+
+  const handleDatabaseChange = (db: string) => {
+    databaseRef.current = db;
+    setDatabase(db);
+    seqRef.current.query++; seqRef.current.table++;
+    lastReadQueryRef.current = ''; queryHashRef.current = ''; tableHashRef.current = '';
+    setSelectedTable(null); setTableResult(null); setQueryResult(null); setQueryErr(''); setTableErr(''); setView('query');
+    setStaged([]);
+    void loadSchema(db);
+  };
+
+  const loadKeys = async (table: string) => {
+    const my = ++keysSeq.current;
+    setKeys(null);
+    try {
+      const d = await call<TableKeys>('/api/dev/db/keys', { table });
+      if (my === keysSeq.current) setKeys({ pk: d.pk || [], fks: d.fks || [] });
+    } catch { if (my === keysSeq.current) setKeys(null); }
+  };
+
+  // ---- queries ----
+  const runQuery = useCallback(async (text: string, quiet = false) => {
+    if (!curRef.current || !text.trim()) return;
+    const my = ++seqRef.current.query;
+    const ro = readOnlyRef.current;
+    if (!quiet) { setBusy(true); setQueryErr(''); }
+    try {
+      const res = await call<Result>('/api/dev/db/query', { sql: text, readOnly: ro });
+      if (my !== seqRef.current.query) return;
+      lastReadQueryRef.current = ro ? text : '';             // a write is NEVER re-run by live refresh
+      const h = hashResult(res);
+      if (!quiet || h !== queryHashRef.current) { queryHashRef.current = h; setQueryResult(res); }
+      setQueryErr((p) => (p ? '' : p));
+      if (!ro && !quiet) void loadSchema();
+    } catch (e: any) {
+      if (my !== seqRef.current.query) return;
+      const msg = e?.message || 'Query failed';
+      setQueryErr((p) => (p === msg ? p : msg));
+      if (!quiet) setQueryResult(null);
+    } finally {
+      if (!quiet && my === seqRef.current.query) setBusy(false);
+    }
+  }, [call, loadSchema]);
+
+  const runTable = useCallback(async (name: string, col: string | null, dir: 'ASC' | 'DESC', pageNum: number, quiet = false) => {
+    const active = curRef.current;
+    if (!active) return;
+    const my = ++seqRef.current.table;
+    if (!quiet) { setBusy(true); setTableErr(''); }
+    try {
+      const f = filterRef.current;
+      const where = f ? `${quoteIdent(active.engine, f.col)} = ${sqlLit(active.engine, f.val)}` : undefined;
+      const res = await call<Result>('/api/dev/db/query', { sql: buildTableSql(active.engine, name, col, dir, pageNum, where), readOnly: true });
+      if (my !== seqRef.current.table) return;
+      const h = hashResult(res);
+      if (!quiet || h !== tableHashRef.current) { tableHashRef.current = h; setTableResult(res); }
+      setTableErr((p) => (p ? '' : p));
+    } catch (e: any) {
+      if (my !== seqRef.current.table) return;
+      const msg = e?.message || 'Query failed';
+      setTableErr((p) => (p === msg ? p : msg));
+      if (!quiet) setTableResult(null);
+    } finally {
+      if (!quiet && my === seqRef.current.table) setBusy(false);
+    }
+  }, [call]);
+
+  /** UPDATE ... WHERE <primary key>. Only available with "read-only" unticked and a table that has a primary key. */
+  const commitEdit = async () => {
+    const ed = editing;
+    const active = curRef.current;
+    setEditing(null);
+    if (!ed || !active || !selectedTable || !tableResult || !keys?.pk.length) return;
+    const col = tableResult.columns[ed.c];
+    const row = tableResult.rows[ed.r];
+    const old = row[ed.c];
+    const sig = `${pkSig(selectedTable, tableResult.columns, row)}\u0003${col}`;
+    if ((old == null ? 'NULL' : String(old)) === ed.value) { setStaged((prev) => prev.filter((s) => s.key !== sig)); return; }   // edited back to the original
+    const pkIdx = keys.pk.map((p) => tableResult.columns.indexOf(p));
+    if (pkIdx.some((i) => i < 0)) { setTableErr('The primary key column is not part of the result'); return; }
+    const q = (n: string) => quoteIdent(active.engine, n);
+    const where = keys.pk.map((p, i) => (row[pkIdx[i]] == null ? `${q(p)} IS NULL` : `${q(p)} = ${sqlLit(active.engine, String(row[pkIdx[i]]))}`)).join(' AND ');
+    const val = ed.value === 'NULL' ? 'NULL' : sqlLit(active.engine, ed.value);
+    const updateSql = `UPDATE ${q(selectedTable)} SET ${q(col)} = ${val} WHERE ${where}`;
+    if (stageEdits) {
+      setStaged((prev) => [...prev.filter((s) => s.key !== sig), { key: sig, table: selectedTable, sql: updateSql, kind: 'update', col, value: ed.value }]);
+      return;
+    }
+    try {
+      await call('/api/dev/db/query', { sql: updateSql, readOnly: false });
+      tableHashRef.current = '';
+      await runTable(selectedTable, sortCol, sortDir, page);
+    } catch (e: any) { setTableErr(e?.message || 'Update failed'); }
+  };
+
+  /** Click the x on a row: stages a DELETE (click again to unstage). Always staged, never immediate. */
+  const stageDelete = (rowIdx: number) => {
+    const active = curRef.current;
+    if (!active || !selectedTable || !tableResult || !keys?.pk.length) return;
+    const row = tableResult.rows[rowIdx];
+    const pkIdx = keys.pk.map((p) => tableResult.columns.indexOf(p));
+    if (pkIdx.some((i) => i < 0)) { setTableErr('The primary key column is not part of the result'); return; }
+    const q = (n: string) => quoteIdent(active.engine, n);
+    const where = keys.pk.map((p, i) => (row[pkIdx[i]] == null ? `${q(p)} IS NULL` : `${q(p)} = ${sqlLit(active.engine, String(row[pkIdx[i]]))}`)).join(' AND ');
+    const sig = `${pkSig(selectedTable, tableResult.columns, row)}\u0003*`;
+    const delSql = `DELETE FROM ${q(selectedTable)} WHERE ${where}`;
+    setStaged((prev) => (prev.some((s) => s.key === sig)
+      ? prev.filter((s) => s.key !== sig)
+      : [...prev, { key: sig, table: selectedTable, sql: delSql, kind: 'delete' }]));
+  };
+
+  /** Submit: every staged statement runs in one transaction on the server; if one fails nothing is changed. */
+  const submitStaged = async () => {
+    if (!staged.length) return;
+    setBusy(true);
+    setTableErr('');
+    try {
+      await call('/api/dev/db/transaction', { statements: staged.map((s) => s.sql) });
+      setStaged([]);
+      tableHashRef.current = '';
+      if (selectedTable) await runTable(selectedTable, sortCol, sortDir, page);
+    } catch (e: any) {
+      setTableErr(`Transaction rolled back, nothing was changed: ${e?.message || 'failed'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exec = useCallback(() => {
+    setView('query');
+    void runQuery(sql);
+  }, [sql, runQuery]);
+  const execRef = useRef(exec);
+  execRef.current = exec;
+
+  const handleSelectTable = (name: string, filter: { col: string; val: string } | null = null) => {
+    setView('table');
+    setSelectedTable(name);
+    setSortCol(null);
+    setSortDir('ASC');
+    setPage(0);
+    setEditing(null);
+    filterRef.current = filter;
+    setTableFilter(filter);
+    tableHashRef.current = '';
+    void loadKeys(name);
+    void runTable(name, null, 'ASC', 0);
+  };
+
+  const openInEditor = (name: string) => {                   // explicit user action only
+    const active = curRef.current;
+    if (active) setSql(buildTableSql(active.engine, name, null, 'ASC', 0));
+  };
+
+  const handleSort = (column: string) => {
+    if (!selectedTable) return;
+    const next: 'ASC' | 'DESC' = sortCol === column && sortDir === 'ASC' ? 'DESC' : 'ASC';
+    setSortCol(column); setSortDir(next); setPage(0);
+    void runTable(selectedTable, column, next, 0);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    if (!selectedTable || nextPage < 0) return;
+    setPage(nextPage);
+    void runTable(selectedTable, sortCol, sortDir, nextPage);
+  };
+
+  const handleRefresh = () => {
+    if (view === 'table' && selectedTable) void runTable(selectedTable, sortCol, sortDir, page);
+    else if (sql.trim()) void runQuery(sql);
+  };
+
+  // ---- live refresh: re-runs what is ON SCREEN, never touches the editor, skips identical data, never overlaps ----
+  const liveBusyRef = useRef(false);
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const tick = async () => {
+      if (document.hidden || liveBusyRef.current || busyRef.current) return;
+      liveBusyRef.current = true;
+      try {
+        if (viewRef.current === 'table' && selectedTable) await runTable(selectedTable, sortCol, sortDir, page, true);
+        else if (viewRef.current === 'query' && lastReadQueryRef.current && readOnlyRef.current) await runQuery(lastReadQueryRef.current, true);
+      } finally { liveBusyRef.current = false; }
+    };
+    const timer = setInterval(() => void tick(), 3000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, selectedTable, sortCol, sortDir, page, runTable, runQuery]);
+
   const addManual = () => {
     if (!newTarget.trim()) return;
-    const raw = newTarget.trim();
+    const raw = normalizeManual(newEngine, newTarget.trim());
     const id = `manual:${newEngine}:${Date.now()}`;
     postJson('/api/dev/db/connect', { id, target: raw }).catch(() => {});
-    const c: Conn = {
-      id,
-      label: `${newEngine} · ${raw.replace(/\/\/[^@/]*@/, '//')}`,
-      engine: newEngine,
-      target: redact(raw),
-    };
-    const next = [...manual.filter((m) => m.id !== c.id), c];
-    setManual(next); setSelId(c.id); setNewTarget('');
+    const c: Conn = { id, label: `${newEngine} · ${raw.replace(/\/\/[^@/]*@/, '//')}`, engine: newEngine, target: redact(raw) };
+    const next = [...manual, c];
+    setManual(next); handleSelectConn(c.id); setNewTarget('');
     try { localStorage.setItem(storeKey, JSON.stringify(next)); } catch {}
   };
 
+  // ---- Monaco: registered once per editor instance, disposed with it ----
+  const providerRef = useRef<{ dispose(): void } | null>(null);
+  useEffect(() => () => { providerRef.current?.dispose(); providerRef.current = null; }, []);
+  const handleEditorDidMount: OnMount = (editor, monaco) => {
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => execRef.current());
+    const model = editor.getModel();
+    if (model && model.getLanguageId() !== 'sql') monaco.editor.setModelLanguage(model, 'sql');   // harmless if "sql" is unknown: the provider no longer depends on it
+    providerRef.current?.dispose();
+    const provider = registerSqlCompletions(monaco, editor, () => tablesRef.current, () => curRef.current?.engine ?? 'sqlite');
+    providerRef.current = provider;
+    editor.onDidDispose(() => { provider.dispose(); if (providerRef.current === provider) providerRef.current = null; });   // tied to the editor, not to a React effect
+  };
+
+  const result = view === 'table' ? tableResult : queryResult;
+  const activeErr = view === 'table' ? tableErr : queryErr;
+  const sortable = view === 'table' && !!selectedTable;
+  const rowDeleted = (r: unknown[]) =>
+    view === 'table' && !!selectedTable && !!result && !!keys?.pk.length && stagedMap.has(`${pkSig(selectedTable, result.columns, r)}\u0003*`);
+
   return (
     <div className="flex h-full w-full bg-jb-bg text-[12.5px] select-none font-sans">
-      <div className="w-56 border-r border-jb-border flex flex-col shrink-0">
-        <div className="p-2 border-b border-jb-border space-y-1.5">
-          <select value={cur?.id ?? ''} onChange={(e) => setSelId(e.target.value)} className="w-full bg-jb-bg border border-jb-border rounded px-1.5 py-1 text-white">
-            {conns.length === 0 && <option value="">No connection</option>}
-            {conns.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
-          </select>
-          <div className="flex gap-1">
-            <select value={newEngine} onChange={(e) => setNewEngine(e.target.value as Engine)} className="bg-jb-bg border border-jb-border rounded px-1 py-1 text-white"><option value="postgres">pg</option><option value="mysql">mysql</option><option value="sqlite">sqlite</option></select>
-            <input value={newTarget} onChange={(e) => setNewTarget(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addManual()} placeholder="URL or file path" className="flex-1 min-w-0 bg-jb-bg border border-jb-border rounded px-1.5 py-1 text-white outline-none focus:border-jb-blue" />
-            <button onClick={addManual} title="Add connection" className="px-1.5 rounded bg-jb-sidebar hover:bg-jb-hover"><Plus className="w-3.5 h-3.5" /></button>
-          </div>
-        </div>
-        <div className="flex-1 overflow-y-auto py-1">
-          {tables.map((t) => (
-            <div key={t.name} onClick={() => setSql(`SELECT * FROM ${quoteIdent(cur?.engine ?? 'sqlite', t.name)} LIMIT 100;`)} className="px-3 py-[3px] cursor-pointer hover:bg-jb-hover flex items-center gap-1.5 truncate" title={t.type}>
-              <Database className="w-3 h-3 text-jb-textDim shrink-0" /><span className="truncate">{t.name}</span>
-            </div>
-          ))}
-        </div>
-      </div>
+      <DatabaseSidebar
+        conns={conns}
+        cur={cur}
+        detecting={detecting}
+        startingContainer={startingContainer}
+        stoppingContainer={stoppingContainer}
+        databases={databases}
+        database={database}
+        newEngine={newEngine}
+        newTarget={newTarget}
+        tables={tables}
+        schemaErr={schemaErr}
+        diag={diag}
+        view={view}
+        selectedTable={selectedTable}
+        onSelectConn={handleSelectConn}
+        onFullRefresh={handleFullRefresh}
+        onStartContainer={handleStartContainer}
+        onStopContainer={handleStopContainer}
+        onDatabaseChange={handleDatabaseChange}
+        onChangeNewEngine={setNewEngine}
+        onChangeNewTarget={setNewTarget}
+        onAddManual={addManual}
+        onRunDiagnostics={runDiagnostics}
+        onSelectTable={handleSelectTable}
+        onOpenInEditor={openInEditor}
+      />
+
+      {/* Main Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <div className="flex items-start gap-2 p-2 border-b border-jb-border">
-          <textarea value={sql} onChange={(e) => setSql(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void exec(); } }}
-            rows={3} placeholder="SQL - Ctrl+Enter to run" className="flex-1 bg-jb-bg border border-jb-border rounded px-2 py-1 font-mono text-[12px] text-white outline-none focus:border-jb-blue resize-none select-text" />
-          <div className="flex flex-col gap-1.5">
-            <button disabled={!cur || busy} onClick={exec} className="flex items-center gap-1 px-2.5 py-1 rounded bg-jb-blue text-white disabled:opacity-40"><Play className="w-3 h-3 fill-white" />{busy ? '…' : 'Run'}</button>
-            <label className="flex items-center gap-1 text-[11px] text-jb-textMuted cursor-pointer"><input type="checkbox" className="accent-jb-blue" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />read-only</label>
+        <div className="flex items-start gap-2 p-2 border-b border-jb-border bg-jb-sidebar/40">
+          <div className="flex-1 h-[72px] border border-jb-border rounded bg-jb-bg relative">
+            <Editor
+              height="100%"
+              language="sql"
+              path={MODEL_PATH}
+              theme={MONACO_THEME}
+              value={sql}
+              onChange={(val) => setSql(val || '')}
+              onMount={handleEditorDidMount}
+              options={{
+                minimap: { enabled: false },
+                lineNumbers: 'off',
+                glyphMargin: false,
+                folding: false,
+                lineDecorationsWidth: 4,
+                lineNumbersMinChars: 0,
+                fontSize: 12,
+                fontFamily: '"JetBrains Mono", Consolas, monospace',
+                scrollBeyondLastLine: false,
+                wordWrap: 'on',
+                automaticLayout: true,
+                fixedOverflowWidgets: true,
+                suggestOnTriggerCharacters: true,
+                quickSuggestions: { other: true, comments: false, strings: false },
+                suggest: {
+                  showKeywords: true,
+                  showSnippets: true,
+                  showClasses: true,
+                  showFields: true,
+                  insertMode: 'replace',
+                },
+                wordBasedSuggestions: 'currentDocument',
+                acceptSuggestionOnEnter: 'on',
+                tabCompletion: 'on',
+                tabSize: 2,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1 shrink-0">
+            <div className="flex items-center gap-1">
+              <button
+                disabled={!cur || busy}
+                onClick={exec}
+                title="Execute Query (Ctrl+Enter)"
+                className="flex items-center gap-1 px-2.5 py-1 rounded bg-jb-blue text-white font-medium hover:bg-jb-blue/90 disabled:opacity-40 text-[11px]"
+              >
+                <Play className="w-3 h-3 fill-white" />
+                {busy ? '…' : 'Run'}
+              </button>
+              <button
+                onClick={handleRefresh}
+                title="Refresh what is shown"
+                className="p-1 rounded hover:bg-jb-hover text-jb-textMuted hover:text-white border border-jb-border"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin text-jb-blue' : ''}`} />
+              </button>
+            </div>
+            <div className="flex items-center gap-3 pt-0.5">
+              <label className="flex items-center gap-1 text-[11px] text-jb-textMuted cursor-pointer">
+                <input type="checkbox" className="accent-jb-blue" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
+                read-only
+              </label>
+              <label className="flex items-center gap-1 text-[11px] text-jb-textMuted cursor-pointer" title="Untick read-only to edit cells (double-click) or delete rows (x). Staged changes are applied together in one transaction when you press Submit.">
+                <input type="checkbox" className="accent-jb-blue" checked={stageEdits} onChange={(e) => setStageEdits(e.target.checked)} />
+                stage edits
+              </label>
+              <label className="flex items-center gap-1 text-[11px] text-jb-textMuted cursor-pointer" title="Re-runs the table you are browsing, or your last read-only query, every 3s. Your editor text is never touched.">
+                <input type="checkbox" className="accent-jb-blue" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
+                <span className={autoRefresh ? 'text-emerald-400 font-medium' : ''}>live 3s</span>
+              </label>
+            </div>
           </div>
         </div>
-        <div className="flex-1 overflow-auto select-text">
-          {err && <div className="p-3 text-jb-red whitespace-pre-wrap font-mono text-[12px]">{err}</div>}
-          {result?.message && <div className="p-3 text-jb-green">{result.message}</div>}
-          {result && result.columns.length > 0 && (
-            <table className="text-[12px] font-mono border-collapse">
-              <thead className="sticky top-0 bg-jb-sidebar"><tr>{result.columns.map((c) => <th key={c} className="px-2 py-1 text-left font-semibold text-jb-textMuted border-b border-jb-border whitespace-nowrap">{c}</th>)}</tr></thead>
-              <tbody>{result.rows.map((r, i) => <tr key={i} className="hover:bg-jb-hover">{r.map((v, j) => <td key={j} className={`px-2 py-0.5 border-b border-jb-border/30 whitespace-nowrap max-w-[420px] truncate ${v == null ? 'text-jb-textDim italic' : ''}`}>{v == null ? 'NULL' : String(v)}</td>)}</tr>)}</tbody>
-            </table>
-          )}
-          {result && <div className="px-3 py-1 text-[11px] text-jb-textDim">{result.rows.length} row(s){result.truncated ? ' (truncated to 1000)' : ''} · {result.ms} ms</div>}
-        </div>
+
+        <ResultsTable
+          activeErr={activeErr}
+          result={result}
+          view={view}
+          sortable={sortable}
+          sortCol={sortCol}
+          sortDir={sortDir}
+          page={page}
+          readOnly={readOnly}
+          busy={busy}
+          database={database}
+          selectedTable={selectedTable}
+          tableFilter={tableFilter}
+          keys={keys}
+          editing={editing}
+          setEditing={setEditing}
+          staged={staged}
+          stagedMap={stagedMap}
+          pkSig={pkSig}
+          rowDeleted={rowDeleted}
+          onSort={handleSort}
+          onStageDelete={stageDelete}
+          onCommitEdit={commitEdit}
+          onSelectTable={handleSelectTable}
+          onSubmitStaged={() => void submitStaged()}
+          onClearStaged={() => setStaged([])}
+          onClearFilter={() => { filterRef.current = null; setTableFilter(null); setPage(0); void runTable(selectedTable!, sortCol, sortDir, 0); }}
+          onPageChange={handlePageChange}
+        />
       </div>
     </div>
   );
