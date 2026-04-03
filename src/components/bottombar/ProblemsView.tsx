@@ -1,84 +1,20 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import { useIDE } from '../../context/IDEContext';
-import {
-  AlertCircle,
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Lightbulb,
-  Copy,
-  ExternalLink,
-  Search,
-  X,
-  ChevronsDownUp,
-  ChevronsUpDown,
-} from 'lucide-react';
-import { getIdeMarkers, subscribeDiagnostics, stripJsonc } from '../../utils/diagnostics';
-import { getCachedLspDiagnostics } from '../../utils/monacoLspBridge';
-import { tabStore, useContentVersion } from '../../store/tabStore';
+import { subscribeDiagnostics } from '../../utils/diagnostics';
+import { useContentVersion } from '../../store/tabStore';
 import { useRunState } from '../../store/runStore';
 import { parseCompilerOutput } from '../../utils/compilerOutput';
-import { getFileIcon } from '../icons/FileIcons';
-
-interface DiagnosticProblem {
-  id: string;
-  message: string;
-  severity: 'error' | 'warning';
-  fileName: string;
-  filePath: string;
-  line: number;
-  col: number;
-  source?: string;
-  code?: string;
-}
-
-interface FileProblemGroup {
-  key: string;
-  filePath: string;
-  fileName: string;
-  directoryPath: string;
-  problems: DiagnosticProblem[];
-  errorCount: number;
-  warningCount: number;
-}
-
-interface ContextMenuState {
-  x: number;
-  y: number;
-  problem?: DiagnosticProblem;
-  fileGroup?: FileProblemGroup;
-}
-
-function normalizeFsPath(p: string): string {
-  if (!p) return '';
-  let clean = p.replace(/^file:\/\/\/?/i, '').replace(/\\/g, '/');
-  if (/^\/[a-zA-Z]:/.test(clean)) {
-    clean = clean.slice(1);
-  }
-  return clean.toLowerCase();
-}
-
-function parsePathInfo(filePath: string, fallbackFileName: string) {
-  if (!filePath) {
-    return { fileName: fallbackFileName || 'File', directoryPath: '' };
-  }
-  const isWindows = filePath.includes('\\') || /^[a-zA-Z]:/.test(filePath);
-  const sep = isWindows ? '\\' : '/';
-  const clean = filePath.replace(/\\/g, sep);
-  const idx = clean.lastIndexOf(sep);
-  if (idx >= 0) {
-    return {
-      fileName: clean.slice(idx + 1) || fallbackFileName,
-      directoryPath: clean.slice(0, idx),
-    };
-  }
-  return {
-    fileName: fallbackFileName || clean,
-    directoryPath: '',
-  };
-}
+import {
+  collectDiagnosticProblems,
+  ContextMenuState,
+  DiagnosticProblem,
+  FileProblemGroup,
+  normalizeFsPath,
+  parsePathInfo,
+} from './problems/typesAndUtils';
+import { ProblemsToolbar } from './problems/ProblemsToolbar';
+import { ProblemsTree } from './problems/ProblemsTree';
+import { ProblemContextMenu } from './problems/ProblemContextMenu';
 
 export const ProblemsView: React.FC = () => {
   const { tabs, activeTab, openFile, notify, workspacePath } = useIDE();
@@ -134,115 +70,7 @@ export const ProblemsView: React.FC = () => {
 
   // Compute diagnostics
   useEffect(() => {
-    const list: DiagnosticProblem[] = [];
-
-    // 1. Monaco markers (computed by LSP / language workers)
-    const markers = getIdeMarkers();
-    for (let i = 0; i < markers.length; i++) {
-      const m = markers[i];
-      if (m.severity < 4) continue; // skip hints / info
-      const rawFsPath = m.resource?.fsPath || m.resource?.path || '';
-      let cleanFsPath = rawFsPath.replace(/^file:\/\/\/?/i, '').replace(/\\/g, '/');
-      if (/^\/[a-zA-Z]:/.test(cleanFsPath)) {
-        cleanFsPath = cleanFsPath.slice(1);
-      }
-      const norm = normalizeFsPath(cleanFsPath);
-      const matchingTab = tabs.find((t) => normalizeFsPath(t.path) === norm);
-      const fileName = matchingTab?.name || cleanFsPath.split(/[\\/]/).filter(Boolean).pop() || 'File';
-      const filePath = matchingTab?.path || (cleanFsPath
-        ? (/^[a-zA-Z]:/.test(cleanFsPath) ? cleanFsPath.replace(/\//g, '\\') : '/' + cleanFsPath.replace(/^\/+/, ''))
-        : '');
-
-      list.push({
-        id: `monaco-${i}-${m.startLineNumber}-${cleanFsPath}`,
-        message: m.message,
-        severity: m.severity === 8 ? 'error' : 'warning',
-        fileName,
-        filePath,
-        line: m.startLineNumber,
-        col: m.startColumn,
-      });
-    }
-
-    // 1b. Workspace-wide: problems the language servers reported for files that are NOT open in a tab
-    const openNorm = new Set(tabs.map((t) => normalizeFsPath(t.path)));
-    const wsNorm = normalizeFsPath(workspacePath).replace(/\/+$/, '');
-    for (const { filePath, diagnostics } of getCachedLspDiagnostics()) {
-      const norm = normalizeFsPath(filePath);
-      if (openNorm.has(norm) || (wsNorm && !norm.startsWith(wsNorm + '/'))) continue;
-      const info = parsePathInfo(filePath, '');
-      diagnostics.forEach((d: any, i: number) => {
-        if (d.severity !== 1 && d.severity !== 2) return;
-        list.push({
-          id: `lsp-${norm}-${i}-${d.range?.start?.line}`,
-          message: String(d.message ?? ''),
-          severity: d.severity === 1 ? 'error' : 'warning',
-          fileName: info.fileName,
-          filePath,
-          line: (d.range?.start?.line ?? 0) + 1,
-          col: (d.range?.start?.character ?? 0) + 1,
-          source: d.source,
-        });
-      });
-    }
-
-    // 2. Exact syntax validation across open tabs
-    for (const tab of tabs) {
-      if (tab.language !== 'json') continue;
-      const text = tabStore.getContent(tab.id);
-      if (!text) continue;
-
-      const tabNorm = normalizeFsPath(tab.path);
-      const lspAlreadyFlagged = list.some((p) => p.severity === 'error' && normalizeFsPath(p.filePath) === tabNorm);
-      if (tab.language === 'json' && !lspAlreadyFlagged) {
-        let cachedJson = jsonCacheRef.current.get(tab.id);
-        if (!cachedJson || cachedJson.text !== text) {
-          let parseErr: any = null;
-          try {
-            JSON.parse(stripJsonc(text));
-          } catch (err: any) {
-            parseErr = err;
-          }
-          cachedJson = { text, err: parseErr };
-          jsonCacheRef.current.set(tab.id, cachedJson);
-        }
-        const e = cachedJson.err;
-        if (e) {
-          const lines = text.split('\n');
-          let line = 1;
-          let col = 1;
-          const match = e.message.match(/position (\d+)/);
-          if (match) {
-            const pos = parseInt(match[1], 10);
-            let count = 0;
-            for (let i = 0; i < lines.length; i++) {
-              if (count + lines[i].length >= pos) {
-                line = i + 1;
-                col = Math.max(1, pos - count);
-                break;
-              }
-              count += lines[i].length + 1;
-            }
-          }
-          list.push({
-            id: `json-${tab.id}`,
-            message: `JSON Parse Error: ${e.message}`,
-            severity: 'error',
-            fileName: tab.name,
-            filePath: tab.path,
-            line,
-            col,
-          });
-        }
-      }
-    }
-
-    // 3. Compiler / build output problems from runState
-    for (const bp of buildProblems) {
-      list.push(bp);
-    }
-
-    setProblems(list);
+    setProblems(collectDiagnosticProblems(tabs, buildProblems, workspacePath, jsonCacheRef.current));
   }, [tabs, activeTab, markerRevision, contentVersion, buildProblems, workspacePath]);
 
   // Total counts before filtering
@@ -531,94 +359,18 @@ export const ProblemsView: React.FC = () => {
       className="h-full w-full bg-jb-bg flex flex-col text-[12px] select-none font-sans overflow-hidden focus:outline-none"
     >
       {/* 1. TOP TOOLBAR (VSCode / IntelliJ style) */}
-      <div className="h-8 px-2.5 bg-jb-panel/60 border-b border-jb-border flex items-center justify-between gap-2 shrink-0 select-none text-[11.5px]">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          {/* Filter Input */}
-          <div className="relative flex-1 max-w-xs">
-            <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-jb-textDim pointer-events-none" />
-            <input
-              type="text"
-              value={searchFilter}
-              onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder="Filter problems (text, file, :line)..."
-              className="w-full bg-jb-bg border border-jb-border/70 rounded pl-7 pr-6 py-0.5 text-[11.5px] text-jb-text placeholder:text-jb-textDim/60 focus:outline-none focus:border-jb-blue"
-            />
-            {searchFilter && (
-              <button
-                onClick={() => setSearchFilter('')}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-jb-textDim hover:text-white"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-
-          {/* Severity Chips */}
-          <button
-            onClick={() => setSeverityFilter((s) => (s === 'errors' ? 'all' : 'errors'))}
-            className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-              severityFilter === 'errors'
-                ? 'bg-jb-red/20 text-jb-red border border-jb-red/40'
-                : totalErrors > 0
-                  ? 'text-jb-textMuted hover:text-jb-red hover:bg-jb-hover'
-                  : 'text-jb-textDim/40 cursor-default'
-            }`}
-            title="Filter errors"
-          >
-            <AlertCircle className="w-3.5 h-3.5 text-jb-red" />
-            <span>
-              {totalErrors} {totalErrors === 1 ? 'Error' : 'Errors'}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setSeverityFilter((s) => (s === 'warnings' ? 'all' : 'warnings'))}
-            className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-              severityFilter === 'warnings'
-                ? 'bg-jb-amber/20 text-jb-amber border border-jb-amber/40'
-                : totalWarnings > 0
-                  ? 'text-jb-textMuted hover:text-jb-amber hover:bg-jb-hover'
-                  : 'text-jb-textDim/40 cursor-default'
-            }`}
-            title="Filter warnings"
-          >
-            <AlertTriangle className="w-3.5 h-3.5 text-jb-amber" />
-            <span>
-              {totalWarnings} {totalWarnings === 1 ? 'Warning' : 'Warnings'}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setCurrentFileOnly((v) => !v)}
-            className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
-              currentFileOnly
-                ? 'bg-jb-blue/20 text-jb-blue border-jb-blue/40'
-                : 'text-jb-textMuted border-transparent hover:bg-jb-hover hover:text-white'
-            }`}
-            title={currentFileOnly ? 'Showing current file only' : 'Filter by current file'}
-          >
-            Current File
-          </button>
-        </div>
-
-        {/* Tree controls */}
-        <div className="flex items-center gap-1 text-jb-textDim">
-          <button
-            onClick={collapseAll}
-            className="p-1 rounded hover:text-white hover:bg-jb-hover transition-colors"
-            title="Collapse All"
-          >
-            <ChevronsDownUp className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={expandAll}
-            className="p-1 rounded hover:text-white hover:bg-jb-hover transition-colors"
-            title="Expand All"
-          >
-            <ChevronsUpDown className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+      <ProblemsToolbar
+        searchFilter={searchFilter}
+        setSearchFilter={setSearchFilter}
+        severityFilter={severityFilter}
+        setSeverityFilter={setSeverityFilter}
+        totalErrors={totalErrors}
+        totalWarnings={totalWarnings}
+        currentFileOnly={currentFileOnly}
+        setCurrentFileOnly={setCurrentFileOnly}
+        onCollapseAll={collapseAll}
+        onExpandAll={expandAll}
+      />
 
       {/* 2. PROBLEMS TREE CONTENT */}
       {problems.length === 0 ? (
