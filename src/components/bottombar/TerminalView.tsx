@@ -1,14 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import { WebglAddon } from '@xterm/addon-webgl';
-import { SearchAddon } from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
 import { useIDE } from '../../context/IDEContext';
-import { Trash2, Plus, X, Terminal as TermIcon, ChevronDown, ChevronUp } from 'lucide-react';
+import { Trash2, Plus, X, Terminal as TermIcon, ChevronDown } from 'lucide-react';
 import { waitForBackend } from '../../utils/backend';
-import { getTerminalTheme } from '../../theme/themeManager';
-import { findLinks, openLocation, openUrl } from '../../utils/linkify';
 import { readStoredSettings } from '../../utils/editorSettings';
 
 export type TerminalShellType = string;
