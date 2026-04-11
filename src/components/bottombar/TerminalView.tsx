@@ -55,6 +55,28 @@ export const TerminalView: React.FC = () => {
     };
   }, []);
 
+  const [devContainerRunning, setDevContainerRunning] = useState<string | null>(null);
+  useEffect(() => {
+    if (!workspacePath) {
+      setDevContainerRunning(null);
+      return;
+    }
+    let alive = true;
+    const checkDc = () => {
+      if (document.hidden) return;                       // no docker inspect every 8 s for a backgrounded window
+      fetch(`/api/devcontainer/status?path=${encodeURIComponent(workspacePath)}`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (alive && d?.running) setDevContainerRunning(d.name || 'running');
+          else if (alive) setDevContainerRunning(null);
+        })
+        .catch(() => {});
+    };
+    checkDc();
+    const interval = setInterval(checkDc, 8000);
+    return () => { alive = false; clearInterval(interval); };
+  }, [workspacePath]);
+
   const [shellMenuOpen, setShellMenuOpen] = useState<boolean>(false);
   const [menuCoords, setMenuCoords] = useState<{ top: number; left: number } | null>(null);
   const nextNumberRef = useRef<number>(2);
@@ -72,7 +94,8 @@ export const TerminalView: React.FC = () => {
   };
 
   const handleCreateTab = (shellArg?: string, cwd?: string, customName?: string) => {
-    const shell = shellArg || shellsRef.current[0]?.id;
+    const def = String(readStoredSettings().defaultTerminalProfile || '');
+    const shell = shellArg || (shellsRef.current.some((s) => s.id === def) ? def : shellsRef.current[0]?.id);
     if (!shell) return;
     const newId = `term-${Date.now()}`;
     const shellTitle = getShellTitle(shell);
@@ -237,6 +260,17 @@ export const TerminalView: React.FC = () => {
               <ChevronDown className="w-3 h-3" />
             </button>
           </div>
+
+          {devContainerRunning && (
+            <button
+              onClick={() => handleCreateTab(shellsRef.current[0]?.id, workspacePath, `🐳 Container (${devContainerRunning})`)}
+              className="ml-1.5 px-2 py-0.5 rounded text-[11px] bg-emerald-950/60 border border-emerald-600/40 text-emerald-300 hover:bg-emerald-900/60 flex items-center gap-1.5 transition-colors shrink-0"
+              title={`Open terminal session running inside container: ${devContainerRunning}`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Container Shell</span>
+            </button>
+          )}
         </div>
 
         {/* Action controls */}
