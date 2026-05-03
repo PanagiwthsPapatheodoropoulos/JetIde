@@ -398,3 +398,78 @@ export const TerminalSession: React.FC<TerminalSessionProps> = ({
       // Normal printable character
       if (key.length === 1 && !ctrl && !domEvent.altKey) {
         domEvent.preventDefault();
+        inputBuffer = inputBuffer.slice(0, cursorIndex) + key + inputBuffer.slice(cursorIndex);
+        cursorIndex++;
+        redrawLine();
+      }
+    });
+
+    // Handle Pasting from clipboard
+    const dataDisposable = term.onData((data) => {
+      // If multi-character paste (data length > 1) and idle
+      if (!isRunning && data.length > 1 && !data.includes('\x1b')) {
+        const clean = data.replace(/[\r\n]+/g, ' ');
+        inputBuffer = inputBuffer.slice(0, cursorIndex) + clean + inputBuffer.slice(cursorIndex);
+        cursorIndex += clean.length;
+        redrawLine();
+      }
+    });
+
+    const clearHandler = () => {
+      term.clear();
+      term.write('\x1b[2J\x1b[H\x1b[3J');
+      redrawLine();
+    };
+    registerClearHandler(id, clearHandler);
+
+    const handleResize = () => {
+      try {
+        fitAddon.fit();
+      } catch {}
+    };
+    window.addEventListener('resize', handleResize);
+
+    const resizeObserver = new ResizeObserver(() => {
+      if (!containerRef.current || !containerRef.current.isConnected || containerRef.current.offsetWidth === 0) return;
+      try { fitAddon.fit(); } catch {}
+    });
+    resizeObserver.observe(containerRef.current);
+
+    setTimeout(() => {
+      try {
+        if (containerRef.current && containerRef.current.offsetWidth > 0 && term.element?.isConnected) {
+          fitAddon.fit();
+        }
+      } catch {}
+    }, 80);
+
+    return () => {
+      unregisterClearHandler(id);
+      window.removeEventListener('resize', handleResize);
+      resizeObserver.disconnect();
+      keyDisposable.dispose();
+      dataDisposable.dispose();
+      ws.onclose = null;
+      ws.close();
+      term.dispose();
+    };
+  }, [id, shell, cwd]);
+
+  useEffect(() => {
+    if (isActive && fitRef.current && termRef.current) {
+      setTimeout(() => {
+        try {
+          fitRef.current?.fit();
+          termRef.current?.focus();
+        } catch {}
+      }, 50);
+    }
+  }, [isActive]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`w-full h-full p-1 overflow-hidden ${isActive ? 'block' : 'hidden'}`}
+    />
+  );
+};
