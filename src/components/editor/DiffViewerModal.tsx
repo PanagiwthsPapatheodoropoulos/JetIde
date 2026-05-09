@@ -516,10 +516,20 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
         return;
       }
 
-      // F7 / Shift+F7: Next / Previous Difference
+      // F7 / Shift+F7 or Alt+Down / Alt+Up: Next / Previous Difference
       if (e.key === 'F7' || e.code === 'F7') {
         e.preventDefault();
         goToDifference(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (e.altKey && (e.key === 'ArrowDown' || e.key === 'Down')) {
+        e.preventDefault();
+        goToDifference(1);
+        return;
+      }
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'Up')) {
+        e.preventDefault();
+        goToDifference(-1);
         return;
       }
 
@@ -548,7 +558,7 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
     currentConflictIndex,
     activeFile,
     effectiveFileList,
-    pendingWrapDirection,
+    pendingBoundaryAction,
   ]);
 
   const syncWorkingCopy = async (content: string) => {
@@ -572,42 +582,10 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
     const model = modifiedEditor?.getModel();
     if (!model) return;
     const M = (window as any).monaco;
-
-    const origText = change.originalEndLineNumber > 0
-      ? originalContent.replace(/\r\n/g, '\n').split('\n').slice(change.originalStartLineNumber - 1, change.originalEndLineNumber).join(model.getEOL())
-      : '';
-    const lineCount = model.getLineCount();
-    const rawStart = change.modifiedStartLineNumber || 0;
-    const modEnd = change.modifiedEndLineNumber || 0;
-    let range: any;
-    let insertText: string;
-
-    if (modEnd === 0) {
-      // lines exist only on the left: they go back AFTER line `rawStart` (Monaco reports the line before the gap)
-      if (rawStart >= lineCount) {
-        const col = model.getLineMaxColumn(lineCount);
-        range = new M.Range(lineCount, col, lineCount, col);
-        insertText = model.getEOL() + origText;
-      } else {
-        range = new M.Range(rawStart + 1, 1, rawStart + 1, 1);
-        insertText = origText + model.getEOL();
-      }
-    } else if (change.originalEndLineNumber === 0) {
-      // lines exist only on the right: remove them INCLUDING their line break (no empty line left behind)
-      const s = Math.max(1, rawStart);
-      range = modEnd < lineCount
-        ? new M.Range(s, 1, modEnd + 1, 1)
-        : new M.Range(Math.max(1, s - 1), s > 1 ? model.getLineMaxColumn(s - 1) : 1, modEnd, model.getLineMaxColumn(modEnd));
-      insertText = '';
-    } else {
-      const s = Math.max(1, rawStart);
-      const e = Math.min(lineCount, modEnd);
-      range = new M.Range(s, 1, e, model.getLineMaxColumn(e));
-      insertText = origText;
-    }
+    const { range, text } = computeHunkReplacement(change, originalContent, model, M);
 
     suppressSync.current = true;
-    model.pushEditOperations([], [{ range, text: insertText }], () => null);
+    model.pushEditOperations([], [{ range, text }], () => null);
     suppressSync.current = false;
 
     const newContent = model.getValue();
@@ -617,7 +595,7 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
     updateGutterPositions();
   };
 
-  const handleUndoSegment = async (decId: string) => {
+  const _handleUndoSegment = async (decId: string) => {
     const editor = diffEditorRef.current;
     const modifiedEditor = editor?.getModifiedEditor();
     const model = modifiedEditor?.getModel();
@@ -640,49 +618,8 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
     await syncWorkingCopy(newContent);
     updateGutterPositions();
   };
-
-  /** 3-Way Merge: Choose 'theirs' or 'ours' for a specific conflict block */
-  const handleChooseConflict = (
-    index: number,
-    choice: 'theirs' | 'ours' | 'both' | null
-  ) => {
-    setConflictSegments((prev) =>
-      prev.map((s, idx) => (idx === index && s.t === 'c' ? { ...s, choice } : s))
-    );
-  };
-
-  /** 3-Way Merge: Accept all theirs or accept all ours */
-  const handleChooseAllConflicts = (choice: 'theirs' | 'ours') => {
-    setConflictSegments((prev) =>
-      prev.map((s) => (s.t === 'c' ? { ...s, choice } : s))
-    );
-  };
-
-  /** 3-Way Merge: Apply resolved content to disk and mark resolved in Git */
-  const handleApplyResolvedConflicts = async () => {
-    if (!activeFile) return;
-    const finalContent = buildMergedContent(conflictSegments);
-    const gitRoot = repoPath || gitStatus?.repoPath || workspacePath;
-    const fullPath = isAbsolute(activeFile) ? activeFile : joinPath(gitRoot, activeFile);
-
-    try {
-      await safeWrite(fullPath, finalContent);
-      if (liveTabId) {
-        tabStore.setContent(liveTabId, finalContent, false);
-      }
-      await fetch('/api/git/resolve', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repoPath: gitRoot, file: activeFile, content: finalContent }),
-      });
-      await refreshGit();
-      await reloadTabsFromDisk([fullPath]);
-      window.dispatchEvent(new CustomEvent('jetide:git-refresh'));
-      onClose();
-    } catch (e) {
-      console.error('Failed to resolve conflicts', e);
-    }
-  };
+  void _handleUndoSegment;
+  void undoActions;
 
   useEffect(() => {
     if (!isOpen) {
@@ -698,11 +635,11 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
       decorationsRef.current = null;
       setChanges([]);
       setWrapNotice(null);
-      setPendingWrapDirection(0);
+      setPendingBoundaryAction(null);
       setGutterActions([]);
-      setConflictSegments([]);
+      clearConflictSegments();
     }
-  }, [isOpen]);
+  }, [isOpen, clearConflictSegments]);
 
   if (!isOpen || !activeFile) return null;
 
@@ -710,205 +647,39 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
   const language = detectLanguage(fileName);
   const isIdentical = existsInHead && !isLoading && diffReady && changes.length === 0;
 
-  const unresolvedConflictCount = conflictSegments.filter((s) => s.t === 'c' && !s.choice).length;
-  const totalConflictBlocks = conflictSegments.filter((s) => s.t === 'c').length;
-
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-6 z-[220] select-none font-sans"
+      className="fixed inset-0 bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-6 z-[600] select-none font-sans"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-6xl h-[85vh] bg-jb-panel border border-jb-border rounded-lg shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-[95vw] lg:w-[1360px] h-[88vh] bg-jb-panel border border-jb-border rounded-lg shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* HEADER */}
-        <div className="h-10 bg-jb-sidebar border-b border-jb-border/80 px-4 flex items-center justify-between text-jb-text shrink-0">
-          {/* File Information */}
-          <div className="flex items-center gap-2 min-w-0">
-            {conflictMode ? (
-              <GitMerge className="w-4 h-4 text-jb-amber shrink-0" />
-            ) : (
-              <GitCommit className="w-4 h-4 text-jb-blue shrink-0" />
-            )}
-            <span className="font-semibold text-[13px] text-white shrink-0">
-              {conflictMode ? 'Resolve conflicts:' : `Compare with ${refName}:`}
-            </span>
-            <span className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-jb-bg border border-jb-border/70 text-[12px] shrink-0">
-              {getFileIcon(fileName)}
-              <span className="font-medium text-white">{fileName}</span>
-            </span>
-            <span className="text-[11px] text-jb-textDim truncate max-w-xs">{activeFile}</span>
-            {!existsInHead && (
-              <span className="flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-[#499c54]/20 text-[#629755] border border-[#499c54]/30 font-medium shrink-0">
-                <FilePlus className="w-3 h-3" />
-                Untracked / New
-              </span>
-            )}
-          </div>
+        <DiffHeader
+          conflictMode={conflictMode}
+          refName={refName}
+          activeFile={activeFile}
+          fileName={fileName}
+          existsInHead={existsInHead}
+          totalConflictBlocks={totalConflictBlocks}
+          unresolvedConflictCount={unresolvedConflictCount}
+          changesLength={changes.length}
+          currentDiffIndex={currentDiffIndex}
+          effectiveFileListLength={effectiveFileList.length}
+          fileIndex={fileIndex}
+          conflictCount={conflictCount}
+          sideBySide={sideBySide}
+          isBlameAnnotated={isBlameAnnotated}
+          onGoToDifference={goToDifference}
+          onJumpToSource={handleJumpToSource}
+          onToggleForceViewMode={() => setForceViewMode((m) => (m === '3way' ? '2way' : '3way'))}
+          onSetSideBySide={setSideBySide}
+          onToggleBlame={() => setIsBlameAnnotated(!isBlameAnnotated)}
+          onReload={loadDiffData}
+          onClose={onClose}
+        />
 
-          {/* Navigation & Controls Cluster */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            {/* 5 TOOLBAR NAVIGATION ICONS: ArrowUp, ArrowDown, Jump to Source, ArrowLeft, ArrowRight */}
-            <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-jb-bg border border-jb-border text-[11px]">
-              {/* 1. Arrow Up: Previous Change (Shift+F7) */}
-              <button
-                onClick={() => goToDifference(-1)}
-                disabled={conflictMode ? totalConflictBlocks === 0 : changes.length === 0}
-                className={`p-1 rounded transition-colors ${
-                  (conflictMode ? totalConflictBlocks === 0 : changes.length === 0)
-                    ? 'text-jb-textDim/30 cursor-not-allowed'
-                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
-                }`}
-                title={conflictMode ? 'Previous Conflict' : 'Previous Difference (Shift+F7)'}
-              >
-                <ArrowUp className="w-3.5 h-3.5" />
-              </button>
-
-              {/* 2. Arrow Down: Next Change (F7) */}
-              <button
-                onClick={() => goToDifference(1)}
-                disabled={conflictMode ? totalConflictBlocks === 0 : changes.length === 0}
-                className={`p-1 rounded transition-colors ${
-                  (conflictMode ? totalConflictBlocks === 0 : changes.length === 0)
-                    ? 'text-jb-textDim/30 cursor-not-allowed'
-                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
-                }`}
-                title={conflictMode ? 'Next Conflict' : 'Next Difference (F7)'}
-              >
-                <ArrowDown className="w-3.5 h-3.5" />
-              </button>
-
-              {/* 3. Jump to Source (F4) */}
-              <button
-                onClick={handleJumpToSource}
-                className="p-1 rounded text-jb-textDim hover:text-white hover:bg-jb-hover transition-colors"
-                title="Jump to Source (F4)"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </button>
-
-              <div className="w-[1px] h-3.5 bg-jb-border/80 mx-0.5" />
-
-              {/* 4. Left Arrow: Previous File (Alt+Left) */}
-              <button
-                onClick={handlePrevFile}
-                disabled={effectiveFileList.length <= 1}
-                className={`p-1 rounded transition-colors ${
-                  effectiveFileList.length <= 1
-                    ? 'text-jb-textDim/30 cursor-not-allowed'
-                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
-                }`}
-                title="Previous File (Alt+Left)"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-              </button>
-
-              {/* 5. Right Arrow: Next File (Alt+Right) */}
-              <button
-                onClick={handleNextFile}
-                disabled={effectiveFileList.length <= 1}
-                className={`p-1 rounded transition-colors ${
-                  effectiveFileList.length <= 1
-                    ? 'text-jb-textDim/30 cursor-not-allowed'
-                    : 'text-jb-textDim hover:text-white hover:bg-jb-hover'
-                }`}
-                title="Next File (Alt+Right)"
-              >
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Counters Badge */}
-            <span className="text-[11px] text-jb-textDim font-medium select-none">
-              {conflictMode ? (
-                <span className="text-jb-amber">
-                  {unresolvedConflictCount} of {totalConflictBlocks} unresolved
-                </span>
-              ) : changes.length === 0 ? (
-                'No differences'
-              ) : (
-                `Diff ${Math.min(currentDiffIndex + 1, changes.length)} of ${changes.length}`
-              )}
-              {effectiveFileList.length > 1 && (
-                <span className="ml-1 text-jb-textDim">
-                  ({fileIndex + 1}/{effectiveFileList.length})
-                </span>
-              )}
-            </span>
-
-            {/* Mode switch if conflict markers exist */}
-            {conflictCount > 0 && (
-              <button
-                onClick={() => setForceViewMode((m) => (m === '3way' ? '2way' : '3way'))}
-                className="px-2 py-0.5 rounded text-[11px] font-medium bg-jb-bg border border-jb-border hover:bg-jb-hover text-jb-blue transition-colors"
-                title="Toggle between 3-way merge and side-by-side diff"
-              >
-                {conflictMode ? 'Show 2-Way Diff' : 'Show 3-Way Merge'}
-              </button>
-            )}
-
-            {/* Side-by-side vs Unified Toggle (2-way diff only) */}
-            {!conflictMode && (
-              <div className="flex items-center bg-jb-bg border border-jb-border rounded p-0.5 text-[11px]">
-                <button
-                  onClick={() => setSideBySide(true)}
-                  className={`px-2 py-0.5 rounded flex items-center gap-1 transition-colors ${
-                    sideBySide ? 'bg-jb-blue text-white' : 'text-jb-textDim hover:text-white'
-                  }`}
-                  title="Side by Side Diff"
-                >
-                  <Columns className="w-3 h-3" />
-                  <span>Side by Side</span>
-                </button>
-                <button
-                  onClick={() => setSideBySide(false)}
-                  className={`px-2 py-0.5 rounded flex items-center gap-1 transition-colors ${
-                    !sideBySide ? 'bg-jb-blue text-white' : 'text-jb-textDim hover:text-white'
-                  }`}
-                  title="Unified / Inline Diff"
-                >
-                  <Split className="w-3 h-3" />
-                  <span>Unified</span>
-                </button>
-              </div>
-            )}
-
-            {/* Blame Annotation Toggle (2-way diff only) */}
-            {!conflictMode && (
-              <button
-                onClick={() => setIsBlameAnnotated(!isBlameAnnotated)}
-                className={`px-2 py-1 rounded flex items-center gap-1.5 text-[11px] transition-colors ${
-                  isBlameAnnotated
-                    ? 'bg-jb-blue text-white'
-                    : 'text-jb-textDim hover:text-white bg-jb-bg border border-jb-border hover:bg-jb-hover'
-                }`}
-                title="Annotate with Git Blame"
-              >
-                <GitCommit className="w-3.5 h-3.5" />
-                <span>Annotate</span>
-              </button>
-            )}
-
-            <button
-              onClick={loadDiffData}
-              className="p-1 hover:bg-jb-hover rounded text-jb-textDim hover:text-white"
-              title="Reload Diff"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              onClick={onClose}
-              className="p-1 hover:bg-jb-hover rounded text-jb-textDim hover:text-white"
-              title="Close (Esc)"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* 3-WAY CONFLICT MERGE VIEW */}
         {conflictMode ? (
           <div className="flex-1 h-full flex flex-col bg-jb-bg overflow-hidden font-sans">
             {/* Subheader: Theirs | » | Result | « | Yours */}
