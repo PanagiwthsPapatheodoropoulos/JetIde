@@ -2,10 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { useIDE } from '../../context/IDEContext';
 import { getFileIcon } from '../icons/FileIcons';
 import { InspectionsCheckIcon, SplitRightIcon } from '../icons/JetBrainsIcons';
-import { X, ChevronDown, AlertCircle, AlertTriangle, CheckCircle2, GitCompare, Copy, ExternalLink, MinusCircle, Play } from 'lucide-react';
+import { X, ChevronDown, AlertCircle, AlertTriangle, CheckCircle2, GitCompare, Copy, ExternalLink, MinusCircle, Play, PanelBottom, LayoutGrid } from 'lucide-react';
+import { TAB_DRAG_MIME } from '../../types/ide';
 import { DiffViewerModal } from './DiffViewerModal';
 import { subscribeDiagnostics, countBufferProblems, countMarkersForFile } from '../../utils/diagnostics';
 import { getRevealLabel } from '../../utils/reveal';
+import { requestMove } from '../toolwindows/project/fileActions';
 import { useModifiedIds, useDebouncedTabContent } from '../../store/tabStore';
 import { useIsRunning } from '../../store/runStore';
 
@@ -18,7 +20,12 @@ export const EditorTabs: React.FC = () => {
     openFile,
     activeTab,
     isSplit,
-    toggleSplitView,
+    splitLayout,
+    openSplit,
+    closeSplitView,
+    setSplitTabId,
+    saveFile,
+    workspacePath,
     setActiveBottomTab,
     setBottomWindowOpen,
     getGitFileStatus,
@@ -72,6 +79,24 @@ export const EditorTabs: React.FC = () => {
   const closeOthers = (targetId: string) => closeTabs(tabs.filter(t => t.id !== targetId).map(t => t.id));
   const closeAll = () => closeTabs(tabs.map(t => t.id));
 
+  const toggleLayout = (layout: 'right' | 'down' | 'quad') => {
+    if (isSplit && splitLayout === layout) closeSplitView();
+    else openSplit(layout);
+  };
+
+  /** Moves a tab into its own window (Electron: native window you can drag to another monitor; browser: popup window). */
+  const detachTab = async (tabId: string) => {
+    const t = tabs.find((x) => x.id === tabId);
+    if (!t) return;
+    if (!t.isReadOnly && modifiedIds.has(t.id)) await saveFile(t.id);      // the new window reads the file from disk
+    try {
+      localStorage.setItem('jetide_pending_ws', workspacePath || '');   // consumed (and removed) by IDEProvider, never synced
+      localStorage.setItem('jb_pending_file', t.path);
+    } catch {}
+    window.open(`${window.location.origin}/?newwin=1`, '_blank', 'popup=yes,width=1280,height=800');
+    closeTab(t.id);
+  };
+
   const handleOpenProblems = () => {
     setActiveBottomTab('problems');
     setBottomWindowOpen(true);
@@ -101,6 +126,20 @@ export const EditorTabs: React.FC = () => {
               aria-selected={isActive}
               tabIndex={isActive ? 0 : -1}
               data-active-tab={isActive}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData(TAB_DRAG_MIME, tab.path);
+                e.dataTransfer.setData('text/plain', tab.path);
+                e.dataTransfer.effectAllowed = 'copyMove';
+                setTimeout(() => window.dispatchEvent(new CustomEvent('jetide:tab-drag', { detail: { active: true } })), 0);   // after the drag started: DOM changes inside dragstart cancel it
+              }}
+              onDragEnd={(e) => {
+                window.dispatchEvent(new CustomEvent('jetide:tab-drag', { detail: { active: false } }));
+                const sx = e.screenX, sy = e.screenY;
+                const outside = !(sx === 0 && sy === 0) &&
+                  (sx < window.screenX || sy < window.screenY || sx > window.screenX + window.outerWidth || sy > window.screenY + window.outerHeight);
+                if (e.dataTransfer.dropEffect === 'none' && outside) void detachTab(tab.id);   // dropped outside the window = detach
+              }}
               onClick={() => openFile(tab.path, tab.name)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void openFile(tab.path, tab.name); }
@@ -213,18 +252,23 @@ export const EditorTabs: React.FC = () => {
           <Play className="w-3.5 h-3.5 fill-current" />
         </button>
 
-        {/* Working Split Right Button */}
-        <button
-          onClick={toggleSplitView}
-          className={`p-1.5 rounded transition-colors ${
-            isSplit
-              ? 'bg-jb-blue/20 text-jb-blue border border-jb-blue/40'
-              : 'hover:text-white hover:bg-jb-hover text-jb-textDim'
-          }`}
-          title={isSplit ? 'Close Split View' : 'Split Right (Side-by-Side)'}
-        >
-          <SplitRightIcon className="w-3.5 h-3.5" />
-        </button>
+        {([
+          ['right', 'Split Right', <SplitRightIcon key="r" className="w-3.5 h-3.5" />],
+          ['down', 'Split Down', <PanelBottom key="d" className="w-3.5 h-3.5" />],
+          ['quad', 'Split into 4 Panes', <LayoutGrid key="q" className="w-3.5 h-3.5" />],
+        ] as const).map(([layout, label, icon]) => {
+          const on = isSplit && splitLayout === layout;
+          return (
+            <button
+              key={layout}
+              onClick={() => toggleLayout(layout)}
+              className={`p-1.5 rounded transition-colors ${on ? 'bg-jb-blue/20 text-jb-blue border border-jb-blue/40' : 'hover:text-white hover:bg-jb-hover text-jb-textDim'}`}
+              title={on ? 'Close Split View' : label}
+            >
+              {icon}
+            </button>
+          );
+        })}
 
         <button
           onClick={(e) => { e.stopPropagation(); setMoreOpen((o) => !o); }}
@@ -293,6 +337,39 @@ export const EditorTabs: React.FC = () => {
           </button>
 
           <div className="h-px bg-jb-border/60 my-1" />
+
+          <button
+            onClick={() => { openSplit('right'); setSplitTabId(contextMenu.tabId); setContextMenu(null); }}
+            className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between"
+          >
+            <span>Split Right</span>
+          </button>
+          <button
+            onClick={() => { openSplit('down'); setSplitTabId(contextMenu.tabId); setContextMenu(null); }}
+            className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between"
+          >
+            <span>Split Down</span>
+          </button>
+          <button
+            onClick={() => { const id = contextMenu.tabId; setContextMenu(null); void detachTab(id); }}
+            className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between"
+          >
+            <span>Move to New Window</span>
+          </button>
+
+          <div className="h-px bg-jb-border/60 my-1" />
+
+          <button
+            onClick={() => {
+              const t = tabs.find((x) => x.id === contextMenu.tabId);
+              if (t) requestMove({ path: t.path, name: t.name, isDir: false });
+              setContextMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between"
+          >
+            <span>Move…</span>
+            <span className="text-[10px] text-jb-textDim ml-3">F6</span>
+          </button>
 
           <button
             onClick={() => {

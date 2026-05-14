@@ -75,6 +75,21 @@ export const GitBlameGutter: React.FC<GitBlameGutterProps> = ({
     return () => subs.forEach((s) => s?.dispose?.());
   }, [editor, repaint]);
   const [hoveredHash, setHoveredHash] = useState<string | null>(null);
+  const hideTimerRef = useRef<number | undefined>(undefined);
+  const cancelHide = () => {
+    if (hideTimerRef.current) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = undefined;
+    }
+  };
+  const scheduleHide = () => {
+    cancelHide();
+    hideTimerRef.current = window.setTimeout(() => {
+      setHoveredHash(null);
+      setActivePopover(null);
+    }, 180);
+  };
+  useEffect(() => () => cancelHide(), []);
   const [activePopover, setActivePopover] = useState<{
     blame: GitBlameLine;
     x: number;
@@ -185,6 +200,7 @@ export const GitBlameGutter: React.FC<GitBlameGutterProps> = ({
                 key={lineNum}
                 style={{ height: h, top }}
                 onMouseEnter={(e) => {
+                  cancelHide();
                   setHoveredHash(blame.hash);
                   const rect = e.currentTarget.getBoundingClientRect();
                   setActivePopover({
@@ -193,13 +209,11 @@ export const GitBlameGutter: React.FC<GitBlameGutterProps> = ({
                     y: Math.min(rect.top, window.innerHeight - 240),
                   });
                 }}
-                onMouseLeave={() => {
-                  setHoveredHash(null);
-                  setActivePopover(null);
-                }}
+                onMouseLeave={scheduleHide}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  cancelHide();
                   window.dispatchEvent(new CustomEvent('jetide:close-context-menus'));
                   setActivePopover(null);
                   setGutterMenu({
@@ -246,7 +260,8 @@ export const GitBlameGutter: React.FC<GitBlameGutterProps> = ({
             zIndex: 9999,
           }}
           className="w-80 bg-[#2b2d30] border border-[#4b4e54] rounded shadow-2xl p-3 text-[12px] font-sans text-jb-text pointer-events-auto select-text animate-in fade-in duration-100"
-          onMouseEnter={() => {}}
+          onMouseEnter={cancelHide}
+          onMouseLeave={scheduleHide}
         >
           <div className="flex items-start justify-between gap-2 border-b border-jb-border/80 pb-2 mb-2">
             <div className="flex items-center gap-2 truncate">
