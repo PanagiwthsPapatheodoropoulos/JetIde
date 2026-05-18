@@ -1,106 +1,33 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import Editor, { BeforeMount } from '@monaco-editor/react';
 import { useIDE } from '../../context/IDEContext';
-import {
-  registerDynamicLspProviders,
-  setupAutoClosingTags,
-  scanModelUnresolvedSymbols,
-  optimizeImports,
-  setupLspDiagnosticsListener,
-  registerSemanticTokens,
-} from '../../utils/monacoLspBridge';
-import { installDiagnosticsBridge } from '../../utils/diagnostics';
 import { WelcomeScreen } from './WelcomeScreen';
-import { JetIDELogo } from '../icons/JetBrainsIcons';
-import { getFileIcon } from '../icons/FileIcons';
-import { X, GitCommit, Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { GitBlameGutter } from './GitBlameGutter';
 import { Breadcrumbs } from './Breadcrumbs';
 import { DiffViewerModal } from './DiffViewerModal';
 import { ImageViewer } from './ImageViewer';
 import { MarkdownPreview } from './MarkdownPreview';
-import { GitBlameLine } from '../../types/ide';
-import { resolveBlameForCurrentLine, computeGutterChanges } from '../../utils/blameSync';
+import { GitBlameLine, TabItem } from '../../types/ide';
+import { BuildSyncBanner } from './BuildSyncBanner';
 import { tabStore, useTabContent } from '../../store/tabStore';
 // Single source of truth for "languages with a real language server" (see utils/lspLanguages.ts)
 import { LSP_LANGS } from '../../utils/lspLanguages';
-import { MONACO_THEME, themeColor } from '../../theme/themeManager';
-import { effectiveCombo, matches, useKeymapVersion } from '../../utils/keymap';
-import { recordNav } from '../../store/navStore';
-import { attachEditorDebugging } from '../../utils/editorDebug';
-import { registerExtraProviders } from '../../utils/extraProviders';
-import { registerLspExtras } from '../../utils/lspExtras';
-import { registerTestLens } from '../../utils/testLens';
-import { registerEnhancedJavaSyntax } from '../../utils/languageSyntax';
-import { noteSynced, isSynced, resetSynced } from '../../utils/monacoLspBridge';
-import { monacoOptionsFrom, readStoredSettings } from '../../utils/editorSettings';
-
-// HEAD revision cache for the VCS gutter: `git show` spawns a process, so we never run it
-// per keystroke - the original content only changes on commit / checkout.
-const HEAD_CACHE_TTL_MS = 4000;
-
-function readEditorSettings(): Record<string, unknown> {
-  return monacoOptionsFrom(readStoredSettings());
-}
-
-const EDITOR_OPTIONS: any = {
-  fontFamily: '"JetBrains Mono", Consolas, monospace',
-  fontSize: 13.5,
-  lineHeight: 22,
-  letterSpacing: 0,
-  minimap: { enabled: true, maxColumn: 80, renderCharacters: false },
-  scrollBeyondLastLine: false,
-  automaticLayout: true,
-  cursorBlinking: 'smooth',
-  cursorSmoothCaretAnimation: 'on',
-  smoothScrolling: true,
-  renderLineHighlight: 'all',
-  renderLineHighlightOnlyWhenFocus: false,
-  bracketPairColorization: { enabled: true },
-  'semanticHighlighting.enabled': true,
-  guides: { bracketPairs: true, indentation: true },
-  quickSuggestions: { other: true, comments: false, strings: true },
-  suggestOnTriggerCharacters: true,
-  acceptSuggestionOnEnter: 'on',
-  tabCompletion: 'on',
-  parameterHints: { enabled: true, cycle: true },
-  hover: { enabled: true, delay: 300 },
-  wordBasedSuggestions: 'off',   // enabled per-model below only for languages that have no provider
-  // Snippet-kind items (JDT.LS postfix templates) are compared BEFORE the fuzzy score, so they can never outrank real members.
-  snippetSuggestions: 'bottom',
-  suggestSelection: 'first',
-  suggest: {
-    localityBonus: false,            // words near the cursor must not reorder the language server's own ranking
-    shareSuggestSelections: false,
-    filterGraceful: true,
-    snippetsPreventQuickSuggestions: false,
-    preview: false,
-  },
-  formatOnType: true,
-  formatOnPaste: true,
-  glyphMargin: true,
-  folding: true,
-  foldingHighlight: true,
-  stickyScroll: { enabled: true, maxLineCount: 3 },
-  find: {
-    seedSearchStringFromSelection: 'always',
-    autoFindInSelection: 'never',
-    addExtraSpaceOnTop: false,
-    loop: true,
-    globalFindClipboard: false,
-  },
-};
-
-// Build a proper, percent-encoded file:// URI (a raw `C:\x` would make "c" the URI scheme).
-const toModelUri = (p: string): string => {
-  if (!p) return 'file:///untitled';
-  if (/^file:\/\//i.test(p)) return p;
-  const n = p.replace(/\\/g, '/');
-  const enc = n.split('/').map((s) => (/^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join('/');
-  return n.startsWith('/') ? `file://${enc}` : `file:///${enc}`;
-};
-
-let isOpenerRegistered = false;
+import { MONACO_THEME } from '../../theme/themeManager';
+import { useKeymapVersion } from '../../utils/keymap';
+import { AddDependencyModal } from '../modals/AddDependencyModal';
+import {
+  EDITOR_OPTIONS,
+  prepareMonacoDefaults,
+  readEditorSettings,
+  toModelUri,
+} from './monaco/editorConfig';
+import { renderInlineBlameDecoration, runEditorSaveActions } from './monaco/blame';
+import { attachEditorInstanceHandlers } from './monaco/setupEditorInstance';
+import { EmptyProjectSplash } from './monaco/EmptyProjectSplash';
+import { GutterContextMenu } from './monaco/GutterContextMenu';
+import { useVcsGutter } from './monaco/useVcsGutter';
+import { DragSplitOverlay, SplitPanesContent } from './monaco/SplitPanesContent';
 
 export const MonacoEditor: React.FC = () => {
   const {
@@ -112,6 +39,10 @@ export const MonacoEditor: React.FC = () => {
     workspacePath,
     isSplit,
     splitTab,
+    splitLayout,
+    extraSplitTabIds,
+    setExtraSplitTabId,
+    openSplit,
     setSplitTabId,
     closeSplitView,
     tabs,
@@ -131,10 +62,17 @@ export const MonacoEditor: React.FC = () => {
   workspacePathRef.current = workspacePath;
   const splitTabRef = useRef(splitTab);
   splitTabRef.current = splitTab;
+  const extraPaneTabsRef = useRef<TabItem[]>([]);
+  const [tabDragging, setTabDragging] = useState(false);
+  useEffect(() => {
+    const on = (e: Event) => setTabDragging(!!(e as CustomEvent).detail?.active);
+    window.addEventListener('jetide:tab-drag', on);
+    return () => window.removeEventListener('jetide:tab-drag', on);
+  }, []);
 
   // Editor commands are registered once per mount; keep their closures fresh.
-  const apiRef = useRef({ saveFile, executeRun, openFile, setSearchEverywhereOpen });
-  apiRef.current = { saveFile, executeRun, openFile, setSearchEverywhereOpen };
+  const apiRef = useRef({ saveFile, executeRun, openFile, setSearchEverywhereOpen, openSplit });
+  apiRef.current = { saveFile, executeRun, openFile, setSearchEverywhereOpen, openSplit };
 
   const [blameLines, setBlameLines] = useState<GitBlameLine[]>([]);
   const blameLinesRef = useRef<GitBlameLine[]>([]);
@@ -168,60 +106,7 @@ export const MonacoEditor: React.FC = () => {
   const [editorVersion, setEditorVersion] = useState(0);
 
   const renderInlineBlame = useCallback((editor: any, monacoInstance: any, lines: GitBlameLine[], enabled: boolean) => {
-    if (!editor || !monacoInstance) return;
-    const model = editor.getModel();
-    if (!model || model.isDisposed()) return;
-
-    // Models survive tab switches: never reuse a decoration collection across models.
-    if (editor.__gitlens_model !== model) {
-      editor.__gitlens_decorations?.clear?.();
-      editor.__gitlens_decorations = null;
-      editor.__gitlens_last = null;
-      editor.__gitlens_model = model;
-    }
-    if (!editor.__gitlens_decorations && editor.createDecorationsCollection) {
-      editor.__gitlens_decorations = editor.createDecorationsCollection([]);
-    }
-    const collection = editor.__gitlens_decorations;
-
-    if (!enabled || !lines || lines.length === 0) { collection?.clear?.(); editor.__gitlens_last = null; return; }
-
-    const pos = editor.getPosition();
-    if (!pos) return;                 // transient: keep what is shown instead of flashing it away
-
-    const line = pos.lineNumber;
-    const blame = resolveBlameForCurrentLine(lines, blameBaseContentRef.current, model.getValue(), line);
-    // edited / new lines have no blame yet: show the GitLens "uncommitted" text instead of nothing
-    const uncommitted = !blame || blame.hash.startsWith('0000000');
-    const text = uncommitted
-      ? `    ${blameUserRef.current || 'You'}, now \u2022 Uncommitted changes`
-      : `    ${blame!.author}, ${blame!.relativeTime} \u2022 ${blame!.summary}`;
-
-    // Same line, same text, decoration still alive: re-setting it is exactly what made the text blink while typing.
-    const last = editor.__gitlens_last;
-    if (last && last.line === line && last.text === text && collection && collection.length > 0) return;
-
-    const maxCol = model.getLineMaxColumn(line);
-    editor.__gitlens_rendering = true;
-    collection?.set([
-      {
-        // whole-line range that grows with typing: an empty range at the line end collapses/moves on every keystroke
-        range: new monacoInstance.Range(line, 1, line, maxCol),
-        options: {
-          description: 'jetide-gitlens-inline-blame',
-          isWholeLine: false,
-          showIfCollapsed: true,
-          stickiness: monacoInstance.editor.TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
-          after: {
-            content: text,
-            inlineClassName: 'jetide-gitlens-inline-blame',
-            cursorStops: monacoInstance.editor.InjectedTextCursorStops?.None ?? 1,
-          },
-        },
-      },
-    ]);
-    editor.__gitlens_rendering = false;
-    editor.__gitlens_last = { line, text };
+    renderInlineBlameDecoration(editor, monacoInstance, lines, blameBaseContentRef.current, blameUserRef.current, enabled);
   }, []);
 
   // Close gutter context menu on click or escape
@@ -248,54 +133,31 @@ export const MonacoEditor: React.FC = () => {
     if (!activeTab?.path) return;
     const filePath = activeTab.path;
     let alive = true;
-    fetch(`/api/fs/editorconfig?file=${encodeURIComponent(filePath)}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (!alive || !d.success || !d.config) return;
-        const c: Record<string, string> = d.config;
-        editorConfigRef.current = c;
-        const monaco = monacoRef.current;
-        const model = monaco?.editor.getModel(monaco.Uri.parse(toModelUri(filePath)));
-        if (!model || model.isDisposed()) return;
-        const opts: { tabSize?: number; insertSpaces?: boolean } = {};
-        const size = parseInt(c.indent_size === 'tab' ? c.tab_width : (c.indent_size ?? c.tab_width), 10);
-        if (size > 0 && size <= 16) opts.tabSize = size;
-        if (c.indent_style === 'tab') opts.insertSpaces = false;
-        else if (c.indent_style === 'space') opts.insertSpaces = true;
-        if (Object.keys(opts).length) model.updateOptions(opts);
-      })
-      .catch(() => {});
-    return () => { alive = false; };
+    // Debounce 200 ms: skip the fetch while the user is flipping through tabs quickly.
+    const tid = setTimeout(() => {
+      fetch(`/api/fs/editorconfig?file=${encodeURIComponent(filePath)}`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (!alive || !d.success || !d.config) return;
+          const c: Record<string, string> = d.config;
+          editorConfigRef.current = c;
+          const monaco = monacoRef.current;
+          const model = monaco?.editor.getModel(monaco.Uri.parse(toModelUri(filePath)));
+          if (!model || model.isDisposed()) return;
+          const opts: { tabSize?: number; insertSpaces?: boolean } = {};
+          const size = parseInt(c.indent_size === 'tab' ? c.tab_width : (c.indent_size ?? c.tab_width), 10);
+          if (size > 0 && size <= 16) opts.tabSize = size;
+          if (c.indent_style === 'tab') opts.insertSpaces = false;
+          else if (c.indent_style === 'space') opts.insertSpaces = true;
+          if (Object.keys(opts).length) model.updateOptions(opts);
+        })
+        .catch(() => {});
+    }, 200);
+    return () => { alive = false; clearTimeout(tid); };
   }, [activeTab?.path, editorVersion]);
 
-  const runSaveActions = async (editor: any, monaco: any, tab: any) => {
-    if (!editor || !monaco || !tab || tab.isReadOnly || tab.isDecompiled) return;
-    const model = editor.getModel();
-    if (!model || model.isDisposed()) return;
-
-    const ec = editorConfigRef.current || {};
-    const settings = readStoredSettings();
-    const flag = (key: string, fallback: boolean) => (key in ec ? ec[key] === 'true' : fallback);   // an explicit "false" in .editorconfig wins
-    const formatOnSave = settings.formatOnSave === true || ec['format_on_save'] === 'true';
-    const trimTrailing = flag('trim_trailing_whitespace', settings.trimTrailingWhitespace === true);
-    const insertFinalNewline = flag('insert_final_newline', settings.insertFinalNewline === true);
-
-    if (trimTrailing) {
-      editor.getAction('editor.action.trimTrailingWhitespace')?.run();
-    }
-    if (formatOnSave) {
-      await editor.getAction('editor.action.formatDocument')?.run();
-    }
-    if (insertFinalNewline) {
-      const text = model.getValue();
-      if (text && !text.endsWith('\n') && !text.endsWith('\r\n')) {
-        const eol = model.getEOL();
-        const last = model.getLineCount();
-        const col = model.getLineMaxColumn(last);
-        model.pushEditOperations([], [{ range: new monaco.Range(last, col, last, col), text: eol }], () => null);
-      }
-    }
-  };
+  const runSaveActions = (editor: any, monaco: any, tab: any) =>
+    runEditorSaveActions(editor, monaco, tab, editorConfigRef.current);
 
   // Git blame for the active file (refetched on tab switch and git-refresh)
   useEffect(() => {
@@ -326,10 +188,13 @@ export const MonacoEditor: React.FC = () => {
         });
     };
 
-    fetchBlame();
+    // Debounce 300 ms so that rapid tab-switching (e.g. clicking 3 files fast)
+    // does not fire 3 concurrent `git blame` processes for files the user already left.
+    let blameTid: any = setTimeout(fetchBlame, 300);
     window.addEventListener('jetide:git-refresh', fetchBlame);
     return () => {
       isMounted = false;
+      clearTimeout(blameTid);
       window.removeEventListener('jetide:git-refresh', fetchBlame);
     };
   }, [activeTab?.path, workspacePath]);
@@ -355,21 +220,6 @@ export const MonacoEditor: React.FC = () => {
     }
   }, [splitTab?.id, splitTab?.isReadOnly, splitTab?.isDecompiled, editorVersion]);
 
-  // Cross-file Go to Definition navigation
-  useEffect(() => {
-    const handleOpenDef = async (e: any) => {
-      const { filePath, line, column } = e.detail || {};
-      if (!filePath) return;
-      const fileName = filePath.split(/[\\/]/).pop() || filePath;
-      await openFile(filePath, fileName);
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('jetide:reveal-line', { detail: { line: line || 1, column: column || 1 } }));
-      }, 80);
-    };
-    window.addEventListener('jetide:open-definition', handleOpenDef);
-    return () => window.removeEventListener('jetide:open-definition', handleOpenDef);
-  }, [openFile]);
-
   const [userEditorOptions, setUserEditorOptions] = useState<Record<string, unknown>>(() => readEditorSettings());
   useEffect(() => {
     const onChange = () => setUserEditorOptions(readEditorSettings());
@@ -378,80 +228,20 @@ export const MonacoEditor: React.FC = () => {
   }, []);
   const editorOptions = useMemo(() => ({ ...EDITOR_OPTIONS, ...userEditorOptions }), [userEditorOptions]);
 
-  // Real-time VCS gutter (HEAD comparison). Driven by the Monaco model, so typing never re-renders React.
-  useEffect(() => {
-    const editor = editorRef.current;
-    gutterDecorationsRef.current?.clear?.();
-    gutterDecorationsRef.current = null;
-    if (!editor || !activeTab?.path || !workspacePath) return;
-
-    const filePath = activeTab.path;
-    let cancelled = false;
-    let timer: any = null;
-    let head: string | null = null;
-
-    const apply = () => {
-      const monaco = (window as any).monaco;
-      const model = editor.getModel();
-      if (cancelled || !monaco || !model || model.isDisposed()) return;
-      if (!gutterDecorationsRef.current) gutterDecorationsRef.current = editor.createDecorationsCollection([]);
-      if (head === null) { gutterDecorationsRef.current.clear(); return; }
-      const diffs = computeGutterChanges(head, model.getValue());
-      gutterDecorationsRef.current.set(
-        diffs.map((d) => ({
-          range: new monaco.Range(d.startLine, 1, d.endLine, 1),
-          options: {
-            isWholeLine: true,
-            linesDecorationsClassName:
-              d.type === 'added' ? 'jb-gutter-added' : d.type === 'deleted' ? 'jb-gutter-deleted' : 'jb-gutter-modified',
-            overviewRuler: {
-              color: d.type === 'added' ? themeColor('vcsAdded') : d.type === 'deleted' ? themeColor('vcsDeleted') : themeColor('blue'),
-              position: monaco.editor.OverviewRulerLane.Left,
-            },
-          },
-        }))
-      );
-    };
-
-    const loadHead = async (force = false) => {
-      const cacheKey = `${filePath}|HEAD`;
-      const cached = headContentCacheRef.current.get(cacheKey);
-      if (!force && cached && Date.now() - cached.timestamp < HEAD_CACHE_TTL_MS) { head = cached.content; apply(); return; }
-      try {
-        const res = await fetch(
-          `/api/git/file-at-head?path=${encodeURIComponent(workspacePath)}&file=${encodeURIComponent(filePath)}&ref=HEAD`
-        );
-        const data = await res.json();
-        if (cancelled) return;
-        if (data.success && data.existsInHead && data.content !== undefined) {
-          headContentCacheRef.current.set(cacheKey, { content: data.content, timestamp: Date.now() });
-          head = data.content;
-        } else {
-          headContentCacheRef.current.delete(cacheKey);
-          head = null;
-        }
-        apply();
-      } catch {}
-    };
-
-    const onEdit = editor.onDidChangeModelContent(() => { clearTimeout(timer); timer = setTimeout(apply, 250); });
-    const onRepo = () => { void loadHead(true); };
-    window.addEventListener('jetide:git-refresh', onRepo);
-    window.addEventListener('jetide:theme-changed', apply);       // overview-ruler colours follow the theme
-    timer = setTimeout(() => void loadHead(), 150);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      onEdit.dispose();
-      window.removeEventListener('jetide:git-refresh', onRepo);
-      window.removeEventListener('jetide:theme-changed', apply);
-    };
-  }, [activeTab?.path, workspacePath, editorVersion]);
+  useVcsGutter({
+    editorRef,
+    gutterDecorationsRef,
+    headContentCacheRef,
+    filePath: activeTab?.path,
+    workspacePath,
+    editorVersion,
+  });
 
   // Stable ref to the latest tabs without making effects depend on their identity.
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+  // Stable key: only changes when the set of open files actually changes (not on content updates).
+  const tabPathsKey = useMemo(() => tabs.map((t) => t.path).join('\0'), [tabs]);
 
   // Warm up only the LSP-backed languages actually open, keyed on a stable string.
   const warmKey = useMemo(
@@ -477,25 +267,33 @@ export const MonacoEditor: React.FC = () => {
           .catch(() => {});
       }
     };
-    warm();
+    // Debounce: allow the user to settle on a tab rather than firing warmup on every fast hop
+    const tid = setTimeout(warm, 400);
     // coming back to the window: wake a hibernated server (and reset its idle timer) before the first keystroke
     const onFocus = () => { if (!document.hidden) warm(); };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => {
+      clearTimeout(tid);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [warmKey, workspacePath]);
 
   // Models outlive tab switches (undo history + view state): dispose the ones whose tab was closed.
+  // Run after a frame so the tab-switch render commits first (avoids a synchronous GC stall on click).
   useEffect(() => {
     const monaco = monacoRef.current || (window as any).monaco;
     if (!monaco) return;
-    const open = new Set(tabs.map((t) => monaco.Uri.parse(toModelUri(t.path)).toString()));
-    const attached = new Set(monaco.editor.getEditors().map((e: any) => e.getModel()?.uri.toString()));
-    for (const m of monaco.editor.getModels()) {
-      if (m.uri.scheme !== 'file') continue;                 // leaves diff-editor (inmemory) models alone
-      const key = m.uri.toString();
-      if (!open.has(key) && !attached.has(key)) m.dispose();
-    }
-  }, [tabs, activeTab?.id]);
+    const raf = requestAnimationFrame(() => {
+      const open = new Set(tabsRef.current.map((t) => monaco.Uri.parse(toModelUri(t.path)).toString()));
+      const attached = new Set(monaco.editor.getEditors().map((e: any) => e.getModel()?.uri.toString()));
+      for (const m of monaco.editor.getModels()) {
+        if (m.uri.scheme !== 'file') continue;                 // leaves diff-editor (inmemory) models alone
+        const key = m.uri.toString();
+        if (!open.has(key) && !attached.has(key)) m.dispose();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [tabPathsKey, activeTab?.id]);
 
   // <Editor defaultLanguage> only applies at model creation: apply status-bar language changes here.
   useEffect(() => {
