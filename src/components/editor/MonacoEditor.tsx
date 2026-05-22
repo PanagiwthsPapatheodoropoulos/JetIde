@@ -331,53 +331,7 @@ export const MonacoEditor: React.FC = () => {
   }, [editorOptions]);
 
   const handleEditorBeforeMount: BeforeMount = (monaco) => {
-    registerDynamicLspProviders(monaco, () => workspacePathRef.current);
-    registerExtraProviders(monaco, () => workspacePathRef.current);     // Tailwind swatches + Cargo crate lens
-    registerLspExtras(monaco, () => workspacePathRef.current);
-    registerTestLens(monaco);
-    registerEnhancedJavaSyntax(monaco);
-    installDiagnosticsBridge(monaco);
-    setupLspDiagnosticsListener(monaco);
-    registerSemanticTokens(monaco, () => workspacePathRef.current);
-
-    monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
-      target: monaco.languages.typescript.ScriptTarget.ESNext,
-      allowNonTextExtensions: true,
-      moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
-      module: monaco.languages.typescript.ModuleKind.ESNext,
-      noEmit: true,
-      esModuleInterop: true,
-      allowSyntheticDefaultImports: true,
-      jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
-      allowJs: true,
-      checkJs: false,
-    });
-    const diagnosticsOptions = {
-      noSemanticValidation: true,
-      noSyntaxValidation: true,
-      noSuggestionDiagnostics: true,
-    };
-    monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions(diagnosticsOptions);
-    monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions(diagnosticsOptions);
-
-    // The real LSP server is the sole authoritative provider.
-    const modeConfig = {
-      completionItems: false, hovers: false, definitions: false, references: false, documentSymbols: false,
-      documentHighlights: false, rename: false, diagnostics: false, signatureHelp: false, codeActions: false,
-      documentFormattingEdits: false, documentRangeFormattingEdits: false, onTypeFormattingEdits: false,
-    };
-    monaco.languages.typescript.javascriptDefaults.setModeConfiguration(modeConfig);
-    monaco.languages.typescript.typescriptDefaults.setModeConfiguration(modeConfig);
-
-    const off = {
-      completionItems: false, hovers: false, documentSymbols: false, documentHighlights: false,
-      rename: false, diagnostics: false, documentFormattingEdits: false, documentRangeFormattingEdits: false,
-      definitions: false, references: false, codeActions: false,
-    };
-    const disable = (d: any) => { try { d?.setModeConfiguration?.({ ...d.modeConfiguration, ...off }); } catch {} };
-    const L: any = monaco.languages;
-    disable(L.css?.cssDefaults); disable(L.css?.scssDefaults); disable(L.css?.lessDefaults);
-    disable(L.html?.htmlDefaults); disable(L.json?.jsonDefaults);
+    prepareMonacoDefaults(monaco, () => workspacePathRef.current);
   };
 
   const setupEditorInstance = (editor: any, monaco: any, getTab: () => any) => {
