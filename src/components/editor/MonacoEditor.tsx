@@ -343,53 +343,20 @@ export const MonacoEditor: React.FC = () => {
       apiRef,
       blameLinesRef,
       gitLensEnabledRef,
+      setCursorPosition,
+      setGutterMenu,
+      renderInlineBlame,
+      runSaveActions,
     });
   };
 
   if (!activeTab) {
     if (!workspacePath) return <WelcomeScreen />;
-
-    const projectName = workspacePath.split(/[\\/]/).pop() || 'Project';
-    const Kbd: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-      <kbd className="text-white font-mono text-[11px] bg-jb-sidebar px-2 py-0.5 rounded border border-jb-border w-fit">{children}</kbd>
-    );
-    const rows: Array<[string, string]> = [
-      ['Search Everywhere', 'Double Shift'],
-      ['Find in Files', effectiveCombo('findInFiles') || '—'],
-      ['Run Code', effectiveCombo('run') || '—'],
-      ['Project Tree', effectiveCombo('toolProject') || '—'],
-      ['Commit Window', effectiveCombo('toolCommit') || '—'],
-      ['Terminal', effectiveCombo('toggleTerminal') || '—'],
-    ];
-
     return (
-      <div className="flex-1 w-full h-full bg-jb-bg flex flex-col items-center justify-center select-none text-jb-textDim font-sans p-6">
-        <div className="flex flex-col items-center max-w-md w-full">
-          <JetIDELogo className="w-16 h-16 opacity-20 mb-6 grayscale hover:grayscale-0 transition-all cursor-pointer" />
-          <div className="text-[14px] font-medium text-jb-textMuted mb-6 flex items-center gap-2">
-            <span className="text-white font-semibold">{projectName}</span>
-            <span className="text-jb-textDim">&bull;</span>
-            <span>JetIDE Universal</span>
-          </div>
-          <div className="w-full bg-jb-panel/50 border border-jb-border/60 rounded-lg p-5 shadow-lg backdrop-blur-sm">
-            <div className="grid grid-cols-[140px_auto] gap-x-4 gap-y-2.5 text-[12px] items-center">
-              {rows.map(([label, keys]) => (
-                <React.Fragment key={label}>
-                  <span className="text-right text-jb-textDim">{label}</span>
-                  <Kbd>{keys}</Kbd>
-                </React.Fragment>
-              ))}
-            </div>
-          </div>
-          <div className="mt-6 text-[12px] text-jb-textDim text-center">
-            Open a file from the{' '}
-            <span className="text-jb-blue font-medium cursor-pointer hover:underline" onClick={() => setSearchEverywhereOpen(true)}>
-              Project View
-            </span>{' '}
-            or press <Kbd>Double Shift</Kbd>
-          </div>
-        </div>
-      </div>
+      <EmptyProjectSplash
+        workspacePath={workspacePath}
+        onOpenSearchEverywhere={() => setSearchEverywhereOpen(true)}
+      />
     );
   }
 
@@ -495,7 +462,7 @@ export const MonacoEditor: React.FC = () => {
         />
       </div>
       <div className="flex-1 h-full relative overflow-hidden">
-        <MarkdownPreview content={liveContent} filePath={activeTab.path} />
+        <MarkdownPreview content={liveContent} filePath={activeTab.path} editor={editorRef.current} />
       </div>
     </div>
   ) : (
@@ -523,32 +490,24 @@ export const MonacoEditor: React.FC = () => {
   );
 
   const gutterContextMenu = gutterMenu && (
-    <div
-      data-ctx-menu
-      className="fixed z-[350] bg-[#2b2d30] border border-[#43454b] rounded shadow-2xl py-1 px-1 min-w-[210px] text-[12.5px] font-sans text-jb-text select-none animate-in fade-in zoom-in-95 duration-75"
-      style={{ left: gutterMenu.x, top: gutterMenu.y }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <button
-        onClick={() => { setIsBlameAnnotated((prev) => !prev); setGutterMenu(null); }}
-        className="w-full px-3 py-1.5 text-left hover:bg-[#3574f0] hover:text-white rounded flex items-center justify-between group transition-colors cursor-pointer"
-      >
-        <div className="flex items-center gap-2">
-          <GitCommit className="w-3.5 h-3.5 text-jb-blue group-hover:text-white" />
-          <span>{isBlameAnnotated ? 'Close Annotations' : 'Annotate with Git Blame'}</span>
-        </div>
-        {isBlameAnnotated && <span className="text-[11px] text-jb-green font-bold ml-2">✓</span>}
-      </button>
-    </div>
+    <GutterContextMenu
+      menu={gutterMenu}
+      isBlameAnnotated={isBlameAnnotated}
+      onToggleBlame={() => setIsBlameAnnotated((prev) => !prev)}
+      onClose={() => setGutterMenu(null)}
+    />
   );
 
   const diffModal = (
-    <DiffViewerModal
-      isOpen={diffModalState.isOpen}
-      onClose={() => setDiffModalState({ isOpen: false, filePath: null })}
-      filePath={diffModalState.filePath}
-      refName={diffModalState.refName}
-    />
+    <>
+      <DiffViewerModal
+        isOpen={diffModalState.isOpen}
+        onClose={() => setDiffModalState({ isOpen: false, filePath: null })}
+        filePath={diffModalState.filePath}
+        refName={diffModalState.refName}
+      />
+      <AddDependencyModal />
+    </>
   );
 
   // ---------------------------------------------------------------------------
@@ -556,89 +515,31 @@ export const MonacoEditor: React.FC = () => {
   // ---------------------------------------------------------------------------
   if (isSplit && splitTab) {
     return (
-      <div className="flex-1 w-full h-full flex flex-col overflow-hidden bg-jb-bg">
+      <div className="flex-1 w-full h-full flex flex-col overflow-hidden bg-jb-bg relative">
         {breadcrumbBar}
+        <BuildSyncBanner />
         {readOnlyBanner}
-
-        <div className="flex-1 w-full h-full flex flex-row overflow-hidden">
-          {/* LEFT PANE */}
-          <div className="flex-1 min-w-0 h-full flex flex-col border-r border-jb-border relative">
-            <div className="h-7 bg-jb-sidebar/80 border-b border-jb-border/60 px-3 flex items-center justify-between text-[11px] text-jb-textDim shrink-0 select-none">
-              <div className="flex items-center gap-1.5 truncate">
-                {getFileIcon(activeTab.name)}
-                <span className="text-white font-medium truncate">{activeTab.name}</span>
-              </div>
-              <span className="text-jb-textDim opacity-50 truncate text-[10.5px] max-w-[200px]">{activeTab.path}</span>
-            </div>
-            <div className="flex-1 w-full h-full flex flex-row relative overflow-hidden">
-              {blameGutter}
-              <div className="flex-1 h-full relative overflow-hidden">{primaryEditor}</div>
-            </div>
-          </div>
-
-          {/* RIGHT PANE */}
-          <div className="flex-1 min-w-0 h-full flex flex-col relative bg-jb-bg">
-            <div className="h-7 bg-jb-sidebar/80 border-b border-jb-border/60 px-2 flex items-center justify-between text-[11px] shrink-0 select-none">
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 mr-2">
-                {tabs.map((t) => {
-                  const isSelected = t.id === splitTab.id;
-                  return (
-                    <button
-                      key={t.id}
-                      onClick={() => setSplitTabId(t.id)}
-                      className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] transition-colors shrink-0 ${
-                        isSelected
-                          ? 'bg-jb-bg text-white font-medium border border-jb-border/80 shadow-sm'
-                          : 'text-jb-textMuted hover:text-white hover:bg-jb-hover/60'
-                      }`}
-                      title={t.path}
-                    >
-                      <span className="scale-90 shrink-0">{getFileIcon(t.name)}</span>
-                      <span className="truncate max-w-[120px]">{t.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  onClick={closeSplitView}
-                  className="p-1 rounded hover:bg-jb-hover text-jb-textDim hover:text-white transition-colors"
-                  title="Close Split View"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 w-full h-full relative overflow-hidden">
-              {splitTab.isImage ? (
-                <ImageViewer filePath={splitTab.path} fileName={splitTab.name} />
-              ) : (
-                <Editor
-                  path={toModelUri(splitTab.path)}
-                  height="100%"
-                  width="100%"
-                  keepCurrentModel
-                  defaultLanguage={splitTab.language}
-                  defaultValue={tabStore.getContent(splitTab.id)}
-                  theme={MONACO_THEME}
-                  beforeMount={handleEditorBeforeMount}
-                  onMount={(editor, monaco) => {
-                    splitEditorRef.current = editor;
-                    monacoRef.current = monaco;
-                    setEditorVersion((v) => v + 1);
-                    setupEditorInstance(editor, monaco, () => splitTabRef.current);
-                  }}
-                  onChange={(value) => {
-                    if (value !== undefined) updateTabContent(splitTab.id, value);
-                  }}
-                  options={editorOptions}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-
+        <SplitPanesContent
+          activeTab={activeTab}
+          splitTab={splitTab}
+          splitLayout={splitLayout}
+          tabs={tabs}
+          extraSplitTabIds={extraSplitTabIds}
+          extraPaneTabsRef={extraPaneTabsRef}
+          splitEditorRef={splitEditorRef}
+          splitTabRef={splitTabRef}
+          monacoRef={monacoRef}
+          editorOptions={editorOptions}
+          blameGutter={blameGutter}
+          primaryEditor={primaryEditor}
+          setEditorVersion={setEditorVersion}
+          handleEditorBeforeMount={handleEditorBeforeMount}
+          setupEditorInstance={setupEditorInstance}
+          updateTabContent={updateTabContent}
+          setSplitTabId={setSplitTabId}
+          setExtraSplitTabId={setExtraSplitTabId}
+          closeSplitView={closeSplitView}
+        />
         {gutterContextMenu}
         {diffModal}
       </div>
@@ -658,6 +559,15 @@ export const MonacoEditor: React.FC = () => {
       </div>
       {gutterContextMenu}
       {diffModal}
+      <BuildSyncBanner />
+      {tabDragging && (
+        <DragSplitOverlay
+          tabs={tabs}
+          onDone={() => setTabDragging(false)}
+          openSplit={openSplit}
+          setSplitTabId={setSplitTabId}
+        />
+      )}
     </div>
   );
 
