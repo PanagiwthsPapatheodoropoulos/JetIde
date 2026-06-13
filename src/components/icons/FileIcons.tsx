@@ -46,8 +46,18 @@ export const PythonFileIcon: React.FC<{ className?: string }> = ({ className = "
 
 export const TypeScriptIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2" fill="#3178C6"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="9" fontWeight="bold" fontFamily="sans-serif">TS</text>
+    <rect width="16" height="16" rx="3" fill="#3178C6"/>
+    <path d="M3.2 4.4h5.4v1.3H6.7v6H5.2v-6H3.2V4.4z" fill="#FFFFFF"/>
+    <path d="M12.6 5.8c-.4-.3-1-.5-1.6-.5-.7 0-1.1.3-1.1.7 0 .5.5.8 1.3 1 1.3.4 2 1 2 2.1 0 1.3-1 2.2-2.6 2.2-.9 0-1.6-.3-2.1-.6l.4-1.2c.5.3 1.1.5 1.7.5.7 0 1.2-.4 1.2-.8 0-.5-.4-.8-1.3-1.1-1.2-.4-1.9-.8-1.9-1.9 0-1.2.9-2 2.4-2 .8 0 1.5.2 1.9.4l-.3 1.2z" fill="#FFFFFF"/>
+  </svg>
+);
+
+export const ReactFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="8" cy="8" r="1.6" fill="#61DAFB"/>
+    <ellipse cx="8" cy="8" rx="6.5" ry="2.3" stroke="#61DAFB" strokeWidth="1" transform="rotate(30 8 8)"/>
+    <ellipse cx="8" cy="8" rx="6.5" ry="2.3" stroke="#61DAFB" strokeWidth="1" transform="rotate(90 8 8)"/>
+    <ellipse cx="8" cy="8" rx="6.5" ry="2.3" stroke="#61DAFB" strokeWidth="1" transform="rotate(150 8 8)"/>
   </svg>
 );
 
@@ -60,29 +70,182 @@ export const JavaScriptIcon: React.FC<{ className?: string }> = ({ className = "
 
 export const RustFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2" fill="#CE422B"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="9" fontWeight="bold" fontFamily="sans-serif">RS</text>
+    <circle cx="8" cy="8" r="6.2" fill="#DEA584" stroke="#CE412B" strokeWidth="1.2" />
+    <circle cx="8" cy="8" r="4.2" fill="#201C1A" />
+    <path d="M8 1.4v1.2M8 13.4v1.2M1.4 8h1.2M13.4 8h1.2M3.3 3.3l.9.9M11.8 11.8l.9.9M3.3 12.7l.9-.9M11.8 4.2l.9-.9" stroke="#CE412B" strokeWidth="1.3" strokeLinecap="round" />
+    <text x="8" y="10.8" textAnchor="middle" fill="#FFFFFF" fontSize="7.5" fontWeight="bold" fontFamily="sans-serif">R</text>
+  </svg>
+);
+
+export const RubyFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="4,2.5 12,2.5 15,6.5 8,14.5 1,6.5" fill="#E0115F" />
+    <polygon points="4,2.5 8,6.5 1,6.5" fill="#FF4D6D" opacity="0.65" />
+    <polygon points="12,2.5 8,6.5 15,6.5" fill="#C9184A" />
+    <polygon points="4,2.5 12,2.5 8,6.5" fill="#FF758F" />
+    <polygon points="1,6.5 8,6.5 8,14.5" fill="#A4133C" />
+    <polygon points="15,6.5 8,6.5 8,14.5" fill="#590D22" />
   </svg>
 );
 
 export const GoFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2" fill="#00ACD7"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="9" fontWeight="bold" fontFamily="sans-serif">GO</text>
+    <rect x="0.5" y="2" width="15" height="12" rx="2.5" fill="#00ADD8"/>
+    <text x="8" y="11" textAnchor="middle" fill="white" fontSize="8.5" fontWeight="bold" fontFamily="sans-serif">GO</text>
   </svg>
 );
 
 export const CSharpIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2" fill="#9B4F96"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="9" fontWeight="bold" fontFamily="sans-serif">C#</text>
+    <polygon points="8,1.2 14.5,4.8 14.5,12.2 8,15.5 1.5,12.2 1.5,4.8" fill="#68217A"/>
+    <text x="8" y="11.2" textAnchor="middle" fill="white" fontSize="7.5" fontWeight="bold" fontFamily="sans-serif">C#</text>
+  </svg>
+);
+
+export const CIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M8 1.2l5.8 3.3v7l-5.8 3.3-5.8-3.3v-7L8 1.2z" fill="#00599C" stroke="#004482" strokeWidth="0.6"/>
+    <path d="M8 2.2l4.8 2.8v5.9L8 13.8l-4.8-2.8V5L8 2.2z" fill="#035388"/>
+    <path d="M10.8 5.8c-.6-.6-1.5-1-2.6-1-2 0-3.4 1.4-3.4 3.4s1.4 3.4 3.4 3.4c1.1 0 2-.4 2.6-1l-1-1c-.4.4-.9.6-1.6.6-1.2 0-2-1-2-2s.8-2 2-2c.7 0 1.2.2 1.6.6l1-1z" fill="#FFFFFF"/>
+    <circle cx="12" cy="4.2" r="1.1" fill="#00D2FF"/>
+  </svg>
+);
+
+export const CHeaderIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M8 1.2l5.8 3.3v7l-5.8 3.3-5.8-3.3v-7L8 1.2z" fill="#935700" stroke="#7A4500" strokeWidth="0.6"/>
+    <path d="M8 2.2l4.8 2.8v5.9L8 13.8l-4.8-2.8V5L8 2.2z" fill="#B26B00"/>
+    <path d="M5.5 4.8h1.6v2.5h2V4.8h1.6v6.4h-1.6V8.6h-2v2.6H5.5V4.8z" fill="#FFFFFF"/>
+    <circle cx="12" cy="4.2" r="1.1" fill="#FFD54F"/>
   </svg>
 );
 
 export const CppIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2" fill="#00599C"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="8" fontWeight="bold" fontFamily="sans-serif">C++</text>
+    <rect x="1" y="1.5" width="14" height="13" rx="3" fill="#004482" stroke="#00599C" strokeWidth="0.8"/>
+    <path d="M7 5.2c-.5-.4-1.2-.6-2-.6-1.7 0-2.8 1.2-2.8 3s1.1 3 2.8 3c.8 0 1.5-.2 2-.6l-.7-.9c-.4.3-.8.4-1.3.4-1 0-1.6-.7-1.6-1.9 0-1.1.6-1.9 1.6-1.9.5 0 .9.1 1.3.4l.7-.9z" fill="#FFFFFF"/>
+    <path d="M9.2 6.5h1v1.3h1.3v1H10.2v1.3h-1V8.8H7.9v-1h1.3V6.5z" fill="#00D2FF"/>
+    <path d="M12.6 6.5h1v1.3h1.3v1h-1.3v1.3h-1V8.8h-1.3v-1h1.3V6.5z" fill="#00D2FF"/>
+  </svg>
+);
+
+export const CppHeaderIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="1" y="1.5" width="14" height="13" rx="3" fill="#5E35B1" stroke="#7E57C2" strokeWidth="0.8"/>
+    <path d="M3.8 4.8h1.4v2.3h1.8V4.8h1.4v6.4H7V8.4H5.2v2.8H3.8V4.8z" fill="#FFFFFF"/>
+    <path d="M10.2 5.6h.8v1.1h1.1v.8h-1.1v1.1h-.8V7.5H9.1v-.8h1.1V5.6z" fill="#FFD54F"/>
+    <path d="M12.8 7.4h.8v1.1h1.1v.8h-1.1v1.1h-.8V9.3h-1.1v-.8h1.1V7.4z" fill="#FFD54F"/>
+  </svg>
+);
+
+export const KotlinIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="1,1 15,1 8,8 1,1" fill="#7F52FF"/>
+    <polygon points="1,15 15,1 8,8 1,15" fill="#C711E1"/>
+    <polygon points="1,1 8,8 1,15" fill="#E4485D"/>
+  </svg>
+);
+
+export const SwiftIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect width="16" height="16" rx="3" fill="#FA7343"/>
+    <path d="M12.5 3.5c-.8 2-2.5 3.8-4.5 4.8 1.5.2 3.2-.2 4-1.2-1.5 2.5-4 4-6.8 4.4 2-.8 3.5-2.2 4-3.8-2 1.5-4.5 1.5-6.2.3 3.5.5 6.5-1.5 7.5-4.5z" fill="white"/>
+  </svg>
+);
+
+export const PhpIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="8" cy="8" rx="7.5" ry="5.5" fill="#777BB4"/>
+    <text x="8" y="10.5" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">php</text>
+  </svg>
+);
+
+export const VueIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="1,2 8,14 15,2 11.5,2 8,8 4.5,2" fill="#42B883"/>
+    <polygon points="4.5,2 8,8 11.5,2 8.5,2 8,3 7.5,2" fill="#35495E"/>
+  </svg>
+);
+
+export const SvelteIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect width="16" height="16" rx="2.5" fill="#FF3E00"/>
+    <path d="M11.5 5.5c-.5-1-1.8-1.5-3-1.2-1.5.4-2.2 2-1.3 3.2l1.6 2c.8 1 .2 2.2-1 2.5-1.2.3-2.3-.3-2.6-1.5" stroke="white" strokeWidth="1.5" strokeLinecap="round" fill="none"/>
+  </svg>
+);
+
+export const CssIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M2.5 1.5L3.6 13.8L8 15L12.4 13.8L13.5 1.5H2.5Z" fill="#1572B6" />
+    <path d="M8 2.6V13.9L11.5 12.9L12.4 2.6H8Z" fill="#33A9DC" />
+    <text x="8" y="10.5" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">CSS</text>
+  </svg>
+);
+
+export const ScssIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect width="16" height="16" rx="2.5" fill="#CF649A"/>
+    <text x="8" y="11" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">Sass</text>
+  </svg>
+);
+
+export const NpmIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="1" y="3.5" width="14" height="9" rx="1.5" fill="#CB3837" />
+    <text x="8" y="10" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">npm</text>
+  </svg>
+);
+
+export const EslintIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="8,1.5 14,5 14,11 8,14.5 2,11 2,5" fill="#4B32C3" />
+    <circle cx="8" cy="8" r="2.4" fill="#8080F2" />
+  </svg>
+);
+
+export const ViteIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="1.5,2.5 8,15 8.5,8 14.5,2.5 8,7" fill="#41D1FF" />
+    <polygon points="8.5,1 4.5,8 8,8 7,14 13.5,6.5 9.5,6.5" fill="#FFD025" />
+  </svg>
+);
+
+export const PlaywrightIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect width="16" height="16" rx="2.5" fill="#2EAD33"/>
+    <circle cx="6" cy="7.5" r="3" fill="#E24A4A"/>
+    <circle cx="10" cy="7.5" r="3" fill="#2EAD33"/>
+    <text x="8" y="13.5" textAnchor="middle" fill="white" fontSize="5" fontWeight="bold" fontFamily="sans-serif">PW</text>
+  </svg>
+);
+
+export const TsConfigIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <text x="5.5" y="11.5" textAnchor="middle" fill="#FBC02D" fontSize="10" fontWeight="bold" fontFamily="monospace">{"{}"}</text>
+    <rect x="9.5" y="8" width="5.5" height="5.5" rx="1" fill="#3178C6" />
+    <text x="12.2" y="12.5" textAnchor="middle" fill="white" fontSize="4.5" fontWeight="bold" fontFamily="sans-serif">TS</text>
+  </svg>
+);
+
+export const SqlIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="8" cy="3.5" rx="5.5" ry="2" fill="#E38C00"/>
+    <path d="M2.5 3.5v4.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.5" fill="none" stroke="#E38C00" strokeWidth="1.2"/>
+    <path d="M2.5 8v4.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V8" fill="none" stroke="#E38C00" strokeWidth="1.2"/>
+  </svg>
+);
+
+export const ShellIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect width="16" height="16" rx="2.5" fill="#2A303C"/>
+    <path d="M4 5.5L7 8L4 10.5M8.5 10.5H12" stroke="#4EAA25" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+  </svg>
+);
+
+export const YamlIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect width="16" height="16" rx="2.5" fill="#CB171E"/>
+    <text x="8" y="11" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">YML</text>
   </svg>
 );
 
@@ -272,6 +435,20 @@ function getBuiltinFileIcon(fileName: string, isDir = false, open = false, javaK
     return <FolderIcon open={open} />;
   }
 
+  const lower = fileName.toLowerCase();
+
+  // 1. Exact & pattern config file matches (matches Screenshot 1)
+  if (lower === 'package.json' || lower === 'package-lock.json') return <NpmIcon />;
+  if (lower.startsWith('vite.config.')) return <ViteIcon />;
+  if (lower.startsWith('eslint.config.') || lower.startsWith('.eslintrc')) return <EslintIcon />;
+  if (lower.startsWith('tsconfig') && lower.endsWith('.json')) return <TsConfigIcon />;
+  if (lower.startsWith('playwright.config.')) return <PlaywrightIcon />;
+  if (lower === 'pom.xml' || lower.includes('mvn')) return <MavenIcon />;
+  if (lower.startsWith('.env')) return <EnvIcon />;
+  if (lower === 'dockerfile' || lower.includes('docker-compose') || lower.endsWith('.dockerfile')) return <DockerIcon />;
+  if (lower.startsWith('.git')) return <GitIcon />;
+  if (lower === 'gemfile' || lower.endsWith('.gemspec')) return <RubyFileIcon />;
+
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
 
   switch (ext) {
@@ -286,31 +463,80 @@ function getBuiltinFileIcon(fileName: string, isDir = false, open = false, javaK
     case 'class':
       return <JavaClassIcon />;
     case 'py':
+    case 'pyw':
+    case 'ipynb':
       return <PythonFileIcon />;
-    case 'ts':
     case 'tsx':
+    case 'jsx':
+      return <ReactFileIcon />;
+    case 'ts':
+    case 'mts':
+    case 'cts':
       return <TypeScriptIcon />;
     case 'js':
-    case 'jsx':
+    case 'mjs':
+    case 'cjs':
       return <JavaScriptIcon />;
     case 'rs':
       return <RustFileIcon />;
+    case 'rb':
+    case 'ru':
+    case 'rake':
+      return <RubyFileIcon />;
     case 'go':
       return <GoFileIcon />;
     case 'cs':
       return <CSharpIcon />;
     case 'c':
-    case 'cpp':
+      return <CIcon />;
     case 'h':
-    case 'hpp':
+    case 'hh':
+      return <CHeaderIcon />;
+    case 'cpp':
+    case 'cc':
+    case 'cxx':
       return <CppIcon />;
+    case 'hpp':
+    case 'hxx':
+    case 'inl':
+      return <CppHeaderIcon />;
+    case 'kt':
+    case 'kts':
+      return <KotlinIcon />;
+    case 'swift':
+      return <SwiftIcon />;
+    case 'php':
+      return <PhpIcon />;
+    case 'vue':
+      return <VueIcon />;
+    case 'svelte':
+      return <SvelteIcon />;
+    case 'css':
+      return <CssIcon />;
+    case 'scss':
+    case 'sass':
+    case 'less':
+      return <ScssIcon />;
     case 'xml':
-      if (fileName.toLowerCase().includes('pom')) return <MavenIcon />;
       return <DefaultFileIcon />;
     case 'md':
+    case 'markdown':
       return <MarkdownIcon />;
     case 'json':
+    case 'jsonc':
       return <JsonIcon />;
+    case 'sql':
+      return <SqlIcon />;
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+    case 'ps1':
+    case 'bat':
+    case 'cmd':
+      return <ShellIcon />;
+    case 'yml':
+    case 'yaml':
+      return <YamlIcon />;
     case 'env':
       return <EnvIcon />;
     case 'html':
@@ -327,10 +553,6 @@ function getBuiltinFileIcon(fileName: string, isDir = false, open = false, javaK
       return <PropertiesFileIcon />;
     default:
       if (BADGES[ext]) return <BadgeIcon text={BADGES[ext][0]} color={BADGES[ext][1]} />;
-      if (fileName.startsWith('.env')) return <EnvIcon />;
-      if (fileName.includes('docker') || fileName === 'Dockerfile') return <DockerIcon />;
-      if (fileName.startsWith('.git')) return <GitIcon />;
-      if (fileName.includes('mvn')) return <MavenIcon />;
       return <DefaultFileIcon />;
   }
 }
