@@ -1,20 +1,36 @@
 import React from 'react';
 
-// JetIDE mark: original artwork (a "J" stem that ends in a text caret)
+// JetIDE mark: authentic JetBrains-inspired geometric enterprise mark
 export const JetIDELogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => {
-  const id = `jetide-g-${React.useId().replace(/:/g, '')}`;
+  const clipId = `jetide-clip-${React.useId().replace(/:/g, '')}`;
   return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="JetIDE">
+    <svg className={className} viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="JetIDE">
       <defs>
-        <linearGradient id={id} x1="1" y1="1" x2="15" y2="15" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#22D3EE" />
-          <stop offset="1" stopColor="#7C3AED" />
-        </linearGradient>
+        <clipPath id={clipId}>
+          <rect width="20" height="20" rx="4.5" />
+        </clipPath>
       </defs>
-      <rect width="16" height="16" rx="4" fill="#0F1115" />
-      <rect x="1" y="1" width="14" height="14" rx="3.2" stroke={`url(#${id})`} strokeWidth="1.2" />
-      <path d="M9.4 3.4v6.2c0 1.5-.9 2.4-2.3 2.4-.7 0-1.3-.2-1.9-.6" stroke={`url(#${id})`} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      <rect x="10.6" y="10.6" width="2.6" height="1.6" rx=".5" fill={`url(#${id})`} />
+      <g clipPath={`url(#${clipId})`}>
+        <rect width="20" height="20" fill="#18191D" />
+        {/* Layered JetBrains geometric brand facets */}
+        <polygon points="11,0 20,0 20,9" fill="#087CFA" />
+        <polygon points="15,0 20,0 20,5" fill="#38EF7D" opacity="0.85" />
+        <polygon points="0,9 12,20 0,20" fill="#FE2857" opacity="0.95" />
+        <polygon points="0,13 8,20 0,20" fill="#FC801D" />
+        <rect width="20" height="20" fill="#141518" fillOpacity="0.45" />
+      </g>
+      <rect x="0.5" y="0.5" width="19" height="19" rx="4" stroke="#2F3339" strokeWidth="1" />
+      {/* Precision white geometric J */}
+      <path
+        d="M7 5.2 H11 V11.8 C11 13.5 9.7 14.8 7.8 14.8 C6.4 14.8 5.4 14.1 4.9 13.1"
+        stroke="#FFFFFF"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      {/* Signature JetBrains terminal prompt caret */}
+      <rect x="12.2" y="13.2" width="4.2" height="1.8" rx="0.5" fill="#3574F0" />
     </svg>
   );
 };
