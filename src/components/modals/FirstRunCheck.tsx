@@ -17,16 +17,19 @@ export const FirstRunCheck: React.FC = () => {
 
   useEffect(() => {
     const checked = localStorage.getItem('jetide_first_run_checked');
-    if (checked === '1') return;
+    const sessionWarned = sessionStorage.getItem('jetide_git_warned_session');
+    if (checked === '1' && sessionWarned === '1') return;
 
     fetch('/api/env/check')
       .then((r) => r.json())
       .then((data) => {
         if (data.success && Array.isArray(data.tools)) {
           setTools(data.tools);
-          // Show dialog if git is missing or on first launch
           const gitMissing = data.tools.some((t: ToolStatus) => t.id === 'git' && !t.ok);
-          if (gitMissing || !checked) {
+          if (gitMissing && sessionWarned !== '1') {
+            sessionStorage.setItem('jetide_git_warned_session', '1');
+            setIsOpen(true);
+          } else if (!checked) {
             setIsOpen(true);
           }
         }
@@ -42,6 +45,7 @@ export const FirstRunCheck: React.FC = () => {
 
   const handleDismiss = () => {
     localStorage.setItem('jetide_first_run_checked', '1');
+    sessionStorage.setItem('jetide_git_warned_session', '1');
     setIsOpen(false);
   };
 
