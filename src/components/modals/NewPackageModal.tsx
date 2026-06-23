@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useIDE } from '../../context/IDEContext';
 
 interface NewPackageModalProps {
@@ -50,8 +51,8 @@ export const NewPackageModal: React.FC<NewPackageModalProps> = ({ isOpen, target
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
 
-  return (
-    <div className="fixed inset-0 z-[200] flex items-start justify-center pt-[18vh]" onMouseDown={onClose}>
+  return createPortal(
+    <div className="fixed inset-0 z-[200] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4 font-sans select-none" onMouseDown={onClose}>
       <div className="w-[420px] bg-jb-panel border border-jb-border rounded-lg shadow-2xl overflow-hidden text-jb-text select-none text-[13px]" onMouseDown={(e) => e.stopPropagation()}>
         <div className="h-8 flex items-center justify-center bg-jb-sidebar text-jb-textMuted border-b border-jb-border">New Package</div>
         <div className="px-3 py-2">
@@ -69,6 +70,7 @@ export const NewPackageModal: React.FC<NewPackageModalProps> = ({ isOpen, target
         </div>
         {err && <div className="px-3 py-1.5 border-t border-jb-border text-[11.5px] text-jb-red">{err}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

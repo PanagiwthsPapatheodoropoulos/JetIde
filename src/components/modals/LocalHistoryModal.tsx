@@ -3,7 +3,7 @@ import { DiffEditor } from '@monaco-editor/react';
 import { History, X, Tag } from 'lucide-react';
 import { useIDE } from '../../context/IDEContext';
 import { postJson } from '../../utils/api';
-import { promptDialog } from '../../utils/dialogs';
+import { promptDialog, confirmDialog } from '../../utils/dialogs';
 import { detectLanguage } from '../../utils/language';
 import { tabStore } from '../../store/tabStore';
 import { MONACO_THEME } from '../../theme/themeManager';
@@ -49,16 +49,10 @@ export const LocalHistoryModal: React.FC<{ file: string; onClose: () => void }> 
     return () => { alive = false; };
   }, [sel, q]);
 
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
-
   const revert = async () => {
     if (!sel || busy) return;
     const t = tabs.find((x) => x.path.replace(/\\/g, '/').toLowerCase() === file.replace(/\\/g, '/').toLowerCase());
-    if (t && tabStore.isModified(t.id) && !window.confirm('This file has unsaved edits that will be replaced. Continue?')) return;
+    if (t && tabStore.isModified(t.id) && !await confirmDialog({ title: 'Discard Edits', message: 'This file has unsaved edits that will be replaced. Continue?', okText: 'Continue', danger: true })) return;
     setBusy(true); setErr('');
     try {
       await postJson('/api/history/restore', { file, id: sel });
@@ -70,7 +64,7 @@ export const LocalHistoryModal: React.FC<{ file: string; onClose: () => void }> 
   const label = async () => {
     const l = await promptDialog('Label for the current state:', 'Working version');
     if (!l?.trim()) return;
-    try { await postJson('/api/history/label', { file, label: l.trim() }); await load(); } catch (e: any) { setErr(e.message); }
+    try { await postJson('/api/history/snapshot', { file, label: l.trim() }); await load(); } catch (e: any) { setErr(e.message); }
   };
 
   return (

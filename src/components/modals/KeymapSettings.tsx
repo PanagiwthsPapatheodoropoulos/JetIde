@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { DEFAULT_ACTIONS, comboFromEvent, effectiveCombo, resetKeymap, setCombo, defaultCombo } from '../../utils/keymap';
+import {
+  DEFAULT_ACTIONS,
+  comboFromEvent,
+  effectiveCombo,
+  resetKeymap,
+  setCombo,
+  defaultCombo,
+  applyKeymapPreset,
+  detectActivePreset,
+} from '../../utils/keymap';
 
 export const KeymapSettings: React.FC = () => {
   const [, tick] = useState(0);
@@ -26,11 +35,26 @@ export const KeymapSettings: React.FC = () => {
   const rows = DEFAULT_ACTIONS.filter((a) => `${a.label} ${a.group} ${effectiveCombo(a.id)}`.toLowerCase().includes(q.toLowerCase()));
   const groups = [...new Set(rows.map((r) => r.group))];
   const conflict = (id: string, c: string) => !!c && DEFAULT_ACTIONS.some((o) => o.id !== id && effectiveCombo(o.id) === c);
+  const activePreset = detectActivePreset();
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between border-b border-jb-border pb-2">
-        <h3 className="text-[14px] font-semibold text-white">Keymap</h3>
+        <div className="flex items-center gap-2">
+          <h3 className="text-[14px] font-semibold text-white">Keymap</h3>
+          <select
+            value={activePreset}
+            onChange={(e) => {
+              const val = e.target.value as 'jetbrains' | 'vscode';
+              if (val === 'jetbrains' || val === 'vscode') applyKeymapPreset(val);
+            }}
+            className="bg-jb-bg border border-jb-border rounded px-2 py-0.5 text-[11.5px] text-white outline-none focus:border-jb-blue"
+          >
+            <option value="jetbrains">JetBrains (Default)</option>
+            <option value="vscode">VS Code</option>
+            {activePreset === 'custom' && <option value="custom">Custom</option>}
+          </select>
+        </div>
         <button onClick={resetKeymap} className="px-2.5 py-1 text-[11.5px] bg-jb-bg hover:bg-jb-hover border border-jb-border rounded">Reset all</button>
       </div>
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search actions or shortcuts" className="w-full bg-jb-bg border border-jb-border rounded px-3 py-1.5 text-white outline-none focus:border-jb-blue" />
