@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Download, Upload, Trash2, Check } from 'lucide-react';
 import { Pack, applyPack, loadProfiles, saveProfiles, snapshotPack, validatePack } from '../../utils/profiles';
+import { confirmDialog } from '../../utils/dialogs';
 
 interface RegistryItem { name: string; description?: string; author?: string; url: string }
 
@@ -73,7 +74,17 @@ export const ProfilesSettings: React.FC = () => {
         {registry.map((r) => (
           <div key={r.url} className="flex items-center gap-2 px-2 py-1.5 border border-jb-border/50 rounded text-[12px]">
             <div className="flex-1 min-w-0"><div className="text-white truncate">{r.name} {r.author && <span className="text-jb-textDim">{r.author}</span>}</div><div className="text-[11px] text-jb-textDim truncate">{r.description}</div></div>
-            <button disabled={busy} onClick={() => act(async () => { const p = validatePack(JSON.parse(await fetchText(r.url))); add(p); return applyPack(p); })} className="px-2 py-1 bg-jb-blue text-white rounded text-[11px] disabled:opacity-40">Install & apply</button>
+            <button disabled={busy} onClick={() => act(async () => {
+              const p = validatePack(JSON.parse(await fetchText(r.url)));
+              const ok = await confirmDialog({
+                title: 'Apply Persona Pack',
+                message: `Apply '${p.name}' from ${r.url}?\n\nIt overwrites your editor, theme and keymap settings. Only continue if you trust the source.`,
+                okText: 'Apply',
+              });
+              if (!ok) return 'Cancelled';
+              add(p);
+              return applyPack(p);
+            })} className="px-2 py-1 bg-jb-blue text-white rounded text-[11px] disabled:opacity-40">Install & apply</button>
           </div>
         ))}
       </div>
