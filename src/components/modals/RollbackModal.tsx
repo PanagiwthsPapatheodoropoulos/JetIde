@@ -1,20 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useIDE } from '../../context/IDEContext';
-import {
-  X,
-  CheckSquare,
-  Square,
-  MinusSquare,
-  GitCompare,
-  Eye,
-  ChevronsUpDown,
-  Folder,
-  FolderOpen
-} from 'lucide-react';
-import { getFileIcon } from '../icons/FileIcons';
+import { X, GitCompare, Eye, ChevronsUpDown } from 'lucide-react';
 import { JetIDELogo } from '../icons/JetBrainsIcons';
 import { DiffViewerModal } from '../editor/DiffViewerModal';
 import { useModifiedIds } from '../../store/tabStore';
+import { RollbackFileTree } from './rollback/RollbackFileTree';
 
 export const RollbackModal: React.FC = () => {
   const {
@@ -111,6 +101,11 @@ export const RollbackModal: React.FC = () => {
     }
   }, [rollbackModalOpen, rollbackInitialFiles, allFiles]);
 
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (rollbackModalOpen) boxRef.current?.focus();
+  }, [rollbackModalOpen]);
+
   if (!rollbackModalOpen) return null;
 
   // Toggle single file
@@ -142,6 +137,15 @@ export const RollbackModal: React.FC = () => {
       } else {
         dirFiles.forEach(f => next.add(f));
       }
+      return next;
+    });
+  };
+
+  const toggleCollapsedDir = (dir: string) => {
+    setCollapsedDirs(prev => {
+      const next = new Set(prev);
+      if (next.has(dir)) next.delete(dir);
+      else next.add(dir);
       return next;
     });
   };
@@ -188,9 +192,10 @@ export const RollbackModal: React.FC = () => {
 
   // Handle Keyboard Navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (diffFile) return;
     if (e.key === 'Escape') {
       closeRollbackModal();
-    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || (e.target as HTMLElement).tagName !== 'BUTTON')) {
+    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       handleRollback();
     } else if (e.altKey && e.key.toLowerCase() === 'd') {
@@ -212,21 +217,6 @@ export const RollbackModal: React.FC = () => {
     }
   };
 
-  const getFileBadge = (file: string) => {
-    const norm = file.replace(/\\/g, '/');
-    const st = gitStatus?.fileStatuses?.[norm] || (gitStatus?.unversioned?.includes(norm) ? 'untracked' : 'modified');
-    if (st === 'untracked') {
-      return <span className="font-mono text-[11px] font-bold text-jb-vcsNew px-1" title="Untracked">?</span>;
-    }
-    if (st === 'added') {
-      return <span className="font-mono text-[11px] font-bold text-jb-vcsAdded px-1" title="Added">a</span>;
-    }
-    if (st === 'deleted') {
-      return <span className="font-mono text-[11px] font-bold text-jb-vcsDeleted px-1" title="Deleted">d</span>;
-    }
-    return <span className="font-mono text-[11px] font-bold text-jb-blue italic px-1" title="Modified">m</span>;
-  };
-
   return (
     <div
       className="fixed inset-0 bg-black/60 backdrop-blur-[2px] z-[250] flex items-center justify-center p-4 font-sans select-none animate-fade-in"
@@ -234,6 +224,10 @@ export const RollbackModal: React.FC = () => {
       onKeyDown={handleKeyDown}
     >
       <div
+        ref={boxRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Rollback Changes"
         className="w-[520px] max-w-[94vw] bg-jb-panel border border-jb-border/90 rounded-lg shadow-2xl flex flex-col overflow-hidden text-jb-text text-[12.5px]"
         onClick={(e) => e.stopPropagation()}
         tabIndex={0}
@@ -290,186 +284,23 @@ export const RollbackModal: React.FC = () => {
           </div>
         </div>
 
-        {/* CHANGES TREE / LIST */}
-        <div className="m-3 border border-jb-border/70 rounded bg-jb-bg/90 h-[260px] max-h-[40vh] overflow-y-auto p-1 text-[12px] divide-y divide-jb-border/10">
-          {allFiles.length === 0 ? (
-            <div className="flex items-center justify-center h-full text-jb-textDim text-[12px]">
-              No local changes to roll back
-            </div>
-          ) : (
-            <div>
-              {/* ROOT CHANGES ROW */}
-              <div
-                className="flex items-center gap-1.5 py-1 px-2 hover:bg-jb-hover/40 rounded cursor-pointer font-medium text-white"
-                onClick={toggleAll}
-              >
-                <div
-                  onClick={(e) => { e.stopPropagation(); toggleAll(); }}
-                  className="shrink-0 cursor-pointer"
-                >
-                  {allCheckState === 'all' ? (
-                    <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />
-                  ) : allCheckState === 'some' ? (
-                    <MinusSquare className="w-3.5 h-3.5 text-jb-blue" />
-                  ) : (
-                    <Square className="w-3.5 h-3.5 text-jb-textDim" />
-                  )}
-                </div>
-                <span className="font-semibold text-white">Changes</span>
-                <span className="text-jb-textDim text-[11px] font-normal">
-                  {allFiles.length} {allFiles.length === 1 ? 'file' : 'files'}
-                </span>
-              </div>
-
-              {/* TREE ITEMS */}
-              <div className="pl-3.5 space-y-0.5">
-                {groupByDir ? (
-                  Object.entries(directoryGroups).map(([dir, dirFiles]) => {
-                    const isCollapsed = collapsedDirs.has(dir);
-                    const allDirChecked = dirFiles.every(f => selectedFiles.has(f));
-                    const someDirChecked = dirFiles.some(f => selectedFiles.has(f));
-
-                    return (
-                      <div key={dir || 'root'}>
-                        {dir && (
-                          <div
-                            onClick={() => {
-                              setCollapsedDirs(prev => {
-                                const next = new Set(prev);
-                                if (next.has(dir)) next.delete(dir);
-                                else next.add(dir);
-                                return next;
-                              });
-                            }}
-                            className="flex items-center gap-1.5 py-0.5 px-2 hover:bg-jb-hover/40 rounded cursor-pointer text-jb-text"
-                          >
-                            <div
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleDirectoryGroup(dirFiles);
-                              }}
-                              className="shrink-0 cursor-pointer"
-                            >
-                              {allDirChecked ? (
-                                <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />
-                              ) : someDirChecked ? (
-                                <MinusSquare className="w-3.5 h-3.5 text-jb-blue" />
-                              ) : (
-                                <Square className="w-3.5 h-3.5 text-jb-textDim" />
-                              )}
-                            </div>
-                            {isCollapsed ? (
-                              <Folder className="w-3.5 h-3.5 text-jb-blue shrink-0" />
-                            ) : (
-                              <FolderOpen className="w-3.5 h-3.5 text-jb-blue shrink-0" />
-                            )}
-                            <span className="font-medium text-white truncate">{dir}</span>
-                            <span className="text-jb-textDim text-[10.5px]">
-                              {dirFiles.length} {dirFiles.length === 1 ? 'file' : 'files'}
-                            </span>
-                          </div>
-                        )}
-
-                        {(!dir || !isCollapsed) && (
-                          <div className={dir ? 'pl-4' : ''}>
-                            {dirFiles.map(file => {
-                              const isChecked = selectedFiles.has(file);
-                              const isFocused = focusedFile === file;
-                              const trimmed = file.replace(/[\\/]+$/, '');
-                              const fileName = trimmed.split(/[\\/]/).pop() || file;
-
-                              return (
-                                <div
-                                  key={file}
-                                  onClick={() => {
-                                    setFocusedFile(file);
-                                  }}
-                                  onDoubleClick={() => setDiffFile(file)}
-                                  className={`flex items-center justify-between py-1 px-2 rounded cursor-pointer text-[12px] transition-colors ${
-                                    isFocused
-                                      ? 'bg-jb-selection text-white font-medium'
-                                      : 'hover:bg-jb-hover/60 text-jb-text'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-1.5 min-w-0 flex-1 mr-2">
-                                    <div
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        toggleFile(file);
-                                      }}
-                                      className="shrink-0 cursor-pointer"
-                                    >
-                                      {isChecked ? (
-                                        <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />
-                                      ) : (
-                                        <Square className="w-3.5 h-3.5 text-jb-textDim" />
-                                      )}
-                                    </div>
-                                    {getFileBadge(file)}
-                                    <span className="shrink-0">{getFileIcon(fileName)}</span>
-                                    <span className="truncate text-white">{fileName}</span>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-                ) : (
-                  allFiles.map(file => {
-                    const isChecked = selectedFiles.has(file);
-                    const isFocused = focusedFile === file;
-                    const trimmed = file.replace(/[\\/]+$/, '');
-                    const fileName = trimmed.split(/[\\/]/).pop() || file;
-                    const lastSlash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-                    const dirPart = lastSlash !== -1 ? trimmed.substring(0, lastSlash) : '';
-
-                    return (
-                      <div
-                        key={file}
-                        onClick={() => {
-                          setFocusedFile(file);
-                        }}
-                        onDoubleClick={() => setDiffFile(file)}
-                        className={`flex items-center justify-between py-1 px-2 rounded cursor-pointer text-[12px] transition-colors ${
-                          isFocused
-                            ? 'bg-jb-selection text-white font-medium'
-                            : 'hover:bg-jb-hover/60 text-jb-text'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0 flex-1 mr-2">
-                          <div
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleFile(file);
-                            }}
-                            className="shrink-0 cursor-pointer"
-                          >
-                            {isChecked ? (
-                              <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />
-                            ) : (
-                              <Square className="w-3.5 h-3.5 text-jb-textDim" />
-                            )}
-                          </div>
-                          {getFileBadge(file)}
-                          <span className="shrink-0">{getFileIcon(fileName)}</span>
-                          <span className="truncate text-white">{fileName}</span>
-                          {dirPart && (
-                            <span className="text-[11px] text-jb-textDim/70 truncate ml-1">
-                              ({dirPart})
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        <RollbackFileTree
+          allFiles={allFiles}
+          directoryGroups={directoryGroups}
+          selectedFiles={selectedFiles}
+          focusedFile={focusedFile}
+          groupByDir={groupByDir}
+          collapsedDirs={collapsedDirs}
+          allCheckState={allCheckState}
+          fileStatuses={gitStatus?.fileStatuses}
+          unversioned={gitStatus?.unversioned}
+          onToggleAll={toggleAll}
+          onToggleFile={toggleFile}
+          onToggleDirectoryGroup={toggleDirectoryGroup}
+          onToggleCollapsedDir={toggleCollapsedDir}
+          onFocusFile={setFocusedFile}
+          onOpenDiff={setDiffFile}
+        />
 
         {/* SUMMARY & OPTIONS BAR */}
         <div className="px-3.5 py-1 flex flex-col gap-1 select-none text-[12px]">
