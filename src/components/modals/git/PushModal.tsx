@@ -398,3 +398,67 @@ export const PushModal: React.FC<{
                   className="accent-jb-amber rounded"
                   checked={force}
                   onChange={(e) => {
+                    setForce(e.target.checked);
+                    if (!e.target.checked) setShowForceConfirm(false);
+                  }}
+                />
+                <span>Force push</span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={onClose}
+                className="px-3 py-1.5 rounded hover:bg-jb-hover text-jb-text hover:text-white transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={!anyRepoSelected || anyInvalid || (totalCommitsToPush === 0 && !enabledRepos.some((r) => r.remote && !r.remoteBranches.includes(`${r.remote}/${r.targetBranch}`)))}
+                onClick={handlePush}
+                className={`px-4 py-1.5 rounded text-white font-medium transition-colors disabled:opacity-40 ${
+                  force ? 'bg-amber-600 hover:bg-amber-700' : 'bg-jb-blue hover:bg-blue-600'
+                }`}
+              >
+                {force ? 'Force Push…' : totalCommitsToPush > 0 ? `Push (${totalCommitsToPush})` : 'Push'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Force push warning confirmation dialog */}
+      {showForceConfirm && (
+        <ForcePushConfirmDialog
+          onCancel={() => setShowForceConfirm(false)}
+          onConfirm={() => {
+            setShowForceConfirm(false);
+            const targets: PushTargetOption[] = enabledRepos.map((r) => ({
+              repo: r.path,
+              remote: r.remote,
+              branch: (r.targetBranch || r.branch || 'HEAD').trim(),
+              force: true,
+              tags,
+              hooks: runHooks,
+            }));
+            onPush(targets);
+          }}
+        />
+      )}
+
+      {/* Diff viewer modal on double click */}
+      {diffFile && (
+        <DiffViewerModal
+          isOpen={true}
+          filePath={diffFile.path}
+          fileList={files.map((f) => f.path)}
+          onNavigateFile={(next) => setDiffFile((prev) => (prev ? { ...prev, path: next } : null))}
+          repoPath={diffFile.repo}
+          refName={`${diffFile.hash}^`}
+          rightRef={diffFile.hash}
+          onClose={() => setDiffFile(null)}
+        />
+      )}
+    </>
+  );
+};
