@@ -398,3 +398,90 @@ export const CompoundEditor: React.FC<{ cfg: RunConfig; set: (f: Partial<RunConf
     </div>
   );
 };
+
+// ----------------------------------------------------------------------------- Android / Flutter / React Native
+const readText = async (p: string): Promise<string> => {
+  try {
+    const d = await (await fetch(`/api/fs/read?path=${encodeURIComponent(p)}`)).json();
+    return d.success && typeof d.content === 'string' ? d.content : '';
+  } catch { return ''; }
+};
+
+/** Names declared inside `productFlavors { ... }` (Groovy and Kotlin DSL). */
+const parseFlavors = (g: string): string[] => {
+  const at = g.search(/productFlavors\s*\{/);
+  if (at < 0) return [];
+  const open = g.indexOf('{', at);
+  const names: string[] = [];
+  let depth = 0;
+  for (let i = open; i < g.length; i++) {
+    const c = g[i];
+    if (c === '{') {
+      if (depth === 1) {
+        const m = /(?:(?:create|register|maybeCreate)\s*\(\s*["'](\w+)["']\s*\)|["']?(\w+)["']?)\s*$/.exec(g.slice(Math.max(open, i - 80), i));
+        const n = m?.[1] || m?.[2];
+        if (n && n !== 'productFlavors') names.push(n);
+      }
+      depth++;
+    } else if (c === '}' && --depth === 0) break;
+  }
+  return [...new Set(names)];
+};
+const variantsFrom = (flavors: string[]) => (flavors.length ? flavors.flatMap((f) => [`${f}Debug`, `${f}Release`]) : ['Debug', 'Release']);
+
+export const AndroidEditor: React.FC<EditorProps & { ws: string }> = (p) => {
+  const { cfg, set, ws } = p;
+  const mode = cfg.androidMode ?? 'native';
+  const base = cfg.cwd || ws;
+  const [modules, setModules] = useState<string[]>([]);
+  const [variants, setVariants] = useState<string[]>(['Debug', 'Release']);
+
+  // Modules come from settings.gradle(.kts); variants from the selected module's productFlavors (debounced: typed per keystroke).
+  React.useEffect(() => {
+    if (mode !== 'native') return;
+    let alive = true;
+    const t = setTimeout(async () => {
+      const settings = (await readText(`${base}/settings.gradle.kts`)) || (await readText(`${base}/settings.gradle`));
+      const mods = [...new Set(settings.split(/\r?\n/).filter((l) => /^\s*include\b/.test(l)).flatMap((l) => [...l.matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])))];
+      const dir = (cfg.androidModule || mods[0] || 'app').replace(/^:/, '').replace(/:/g, '/').replace(/\.\./g, '');
+      const gradle = (await readText(`${base}/${dir}/build.gradle.kts`)) || (await readText(`${base}/${dir}/build.gradle`));
+      if (!alive) return;
+      setModules(mods);
+      setVariants(variantsFrom(parseFlavors(gradle)));
+    }, 300);
+    return () => { alive = false; clearTimeout(t); };
+  }, [base, mode, cfg.androidModule]);
+
+  return (
+    <div className="space-y-2.5">
+      <Row label="Platform:">
+        <select value={mode} onChange={(e) => set({ androidMode: e.target.value as 'native' | 'flutter' | 'reactnative' })} className="bg-jb-bg border border-jb-border rounded px-2 py-1 text-white outline-none text-[12px]">
+          <option value="native">Android (Gradle)</option>
+          <option value="flutter">Flutter</option>
+          <option value="reactnative">React Native</option>
+        </select>
+      </Row>
+      {mode === 'native' && (
+        <Row label="Module:">
+          <input className={INPUT} list="jetide-android-modules" value={cfg.androidModule ?? ''} placeholder="(default: first application module)"
+            onChange={(e) => set({ androidModule: e.target.value.replace(/\.\./g, '').replace(/[^\w:/.\-]/g, '') })} />
+          <datalist id="jetide-android-modules">{modules.map((m) => <option key={m} value={m} />)}</datalist>
+        </Row>
+      )}
+      <Row label={mode === 'flutter' ? 'Flavor:' : 'Variant:'}>
+        <input className={`${INPUT} !w-56`} list="jetide-android-variants" value={cfg.androidVariant ?? ''} placeholder={mode === 'native' ? 'Debug | Release | freeDebug' : '(optional)'}
+          onChange={(e) => set({ androidVariant: e.target.value.replace(/[^\w]/g, '') })} />
+        <datalist id="jetide-android-variants">{variants.map((v) => <option key={v} value={v} />)}</datalist>
+      </Row>
+      {mode === 'native' && (
+        <>
+          <Row label="Package:"><input className={INPUT} value={cfg.androidPackage ?? ''} placeholder="(auto: applicationId + debug suffix)" onChange={(e) => set({ androidPackage: e.target.value.replace(/[^\w.]/g, '') })} /></Row>
+          <Row label="Launch activity:"><input className={INPUT} value={cfg.androidActivity ?? ''} placeholder="(auto: launcher activity)  e.g. com.example.MainActivity" onChange={(e) => set({ androidActivity: e.target.value.replace(/[^\w./]/g, '') })} /></Row>
+        </>
+      )}
+      <Row label="Arguments:"><input className={INPUT} value={cfg.programArgs ?? ''} onChange={(e) => set({ programArgs: e.target.value })} placeholder={mode === 'flutter' ? '--dart-define=ENV=dev' : mode === 'reactnative' ? '--port 8081' : '-Pfoo=bar'} /></Row>
+      <WorkDir {...p} />
+      <p className="text-[11px] text-jb-textDim">Runs on the device selected in the toolbar.</p>
+    </div>
+  );
+};
