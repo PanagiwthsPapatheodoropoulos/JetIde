@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useIDE } from '../../context/IDEContext';
-import { promptDialog } from '../../utils/dialogs';
+import { promptDialog, confirmDialog } from '../../utils/dialogs';
 import { cloneRepository } from '../../utils/gitActions';
 import { webBase, pullRequestUrl, fileUrl, pickRemote, Remote, WebBase } from '../../utils/gitHost';
 import { cursorStore } from '../../store/tabStore';
@@ -187,7 +187,7 @@ export const GitMenu: React.FC = () => {
   const close = () => setDialog(null);
   return (
     <div ref={ref} className="relative">
-      <button onClick={() => setOpen((o) => !o)} className={`px-2 py-1 rounded text-[12px] border border-jb-border hover:bg-jb-hover ${open ? 'bg-jb-hover text-white' : 'bg-jb-sidebar'}`}>
+      <button onClick={() => setOpen((o) => !o)} className={`px-2.5 py-1 rounded-md text-[12px] font-medium border border-jb-border hover:bg-jb-hover transition-colors ${open ? 'bg-jb-hover text-white' : 'bg-jb-sidebar'}`}>
         Git
       </button>
       {open && <div className="absolute top-8 left-0 w-72 bg-jb-menu border border-jb-border rounded shadow-2xl py-1 z-[120] text-[12.5px] select-none">{renderItems(items)}</div>}
@@ -211,8 +211,16 @@ export const GitMenu: React.FC = () => {
       )}
       {dialog === 'tag' && <NewTagModal onClose={close} onOk={(name, r, message) => { close(); void git('Tagging…', '/api/git/tag', { name, ref: r, message }, `Created tag ${name}`, false); }} />}
       {dialog === 'reset' && (
-        <ResetHeadModal onClose={close} onOk={(mode, to) => {
-          if (mode === 'hard' && !window.confirm(`Discard ALL local changes and move HEAD to ${to}? This cannot be undone.`)) return;
+        <ResetHeadModal onClose={close} onOk={async (mode, to) => {
+          if (mode === 'hard') {
+            const ok = await confirmDialog({
+              title: 'Hard Reset',
+              message: `Discard ALL local changes and move HEAD to ${to}? This cannot be undone.`,
+              okText: 'Reset',
+              danger: true,
+            });
+            if (!ok) return;
+          }
           close();
           void git('Resetting…', '/api/git/reset', { mode, to }, `Reset (${mode}) to ${to}`);
         }} />

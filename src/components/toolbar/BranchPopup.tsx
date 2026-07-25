@@ -3,7 +3,7 @@ import { useIDE } from '../../context/IDEContext';
 import { GitBranchIcon, GitPushArrowIcon } from '../icons/JetBrainsIcons';
 import { Search, Plus, Star, ChevronRight, Check, X, GitMerge, GitCompare, Trash2 } from 'lucide-react';
 import { effectiveCombo } from '../../utils/keymap';
-import { promptDialog } from '../../utils/dialogs';
+import { promptDialog, confirmDialog } from '../../utils/dialogs';
 
 interface BranchPopupProps {
   onClose: () => void;
@@ -46,8 +46,9 @@ export const BranchPopup: React.FC<BranchPopupProps> = ({ onClose, position = 't
 
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newBranchName.trim()) {
-      await createBranch(newBranchName.trim());
+    const slug = newBranchName.trim().replace(/\s+/g, '-');
+    if (slug) {
+      await createBranch(slug);
       setNewBranchName('');
       setNewBranchModalOpen(false);
       onClose();
@@ -237,10 +238,15 @@ export const BranchPopup: React.FC<BranchPopupProps> = ({ onClose, position = 't
                 <span>Compare with '{currentBranch}'</span>
               </button>
               <button
-                onClick={() => {
+                onClick={async () => {
                   const b = selectedBranch;
                   setSelectedBranch(null); onClose();
-                  if (!window.confirm(`Rebase '${currentBranch}' onto '${b}'?\n\nThis rewrites the commits of '${currentBranch}' (a later push needs "Force push"). Local changes are stashed and restored automatically.`)) return;
+                  const ok = await confirmDialog({
+                    title: 'Rebase Branch',
+                    message: `Rebase '${currentBranch}' onto '${b}'?\n\nThis rewrites the commits of '${currentBranch}' (a later push needs "Force push"). Local changes are stashed and restored automatically.`,
+                    okText: 'Rebase',
+                  });
+                  if (!ok) return;
                   void gitPost(`Rebasing onto ${b}…`, '/api/git/rebase', { onto: b }, `Rebased onto ${b}`);
                 }}
                 className="w-full px-3 py-1.5 text-left hover:bg-jb-hover hover:text-white flex items-center gap-2"
@@ -274,7 +280,17 @@ export const BranchPopup: React.FC<BranchPopupProps> = ({ onClose, position = 't
                 <span>Delete</span>
               </button>
               <button
-                onClick={() => { deleteBranch(selectedBranch, true); setSelectedBranch(null); onClose(); }}
+                onClick={async () => {
+                  const b = selectedBranch;
+                  setSelectedBranch(null); onClose();
+                  const ok = await confirmDialog({
+                    title: 'Force Delete Branch',
+                    message: `Delete '${b}' even if it is not fully merged? Unmerged commits can be lost.`,
+                    okText: 'Force Delete',
+                    danger: true,
+                  });
+                  if (ok) void deleteBranch(b, true);
+                }}
                 className="w-full px-3 py-1.5 text-left hover:bg-jb-hover hover:text-jb-red flex items-center gap-2 text-jb-textDim"
                 title="Deletes the branch even if it is not fully merged"
               >
@@ -310,6 +326,12 @@ export const BranchPopup: React.FC<BranchPopupProps> = ({ onClose, position = 't
               placeholder="Branch name (e.g. feature/auth)"
               value={newBranchName}
               onChange={(e) => setNewBranchName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setNewBranchModalOpen(false);
+                }
+              }}
               autoFocus
               className="w-full px-3 py-1.5 bg-jb-bg border border-jb-border rounded text-white text-[13px] outline-none focus:border-jb-blue mb-4"
             />
