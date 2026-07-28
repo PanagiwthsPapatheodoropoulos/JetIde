@@ -1,37 +1,38 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useIDE } from '../../context/IDEContext';
 import {
-  JetIDELogo,
   GitBranchIcon,
   GitPullArrowIcon,
   GitPushArrowIcon,
-  RunPlayIcon,
-  DebugBugIcon,
-  StopSquareIcon,
   ChevronDownIcon,
-  InspectionsCheckIcon
 } from '../icons/JetBrainsIcons';
 import { BranchPopup } from './BranchPopup';
 import { ProjectSwitcherPopup } from './ProjectSwitcherPopup';
 import { RunConfigModal } from '../modals/RunConfigModal';
 import { SettingsModal, SectionId } from '../modals/SettingsModal';
-import { getRevealLabel, revealInFileManager } from '../../utils/reveal';
+import { revealInFileManager } from '../../utils/reveal';
 import { RunConfig } from '../../types/ide';
-import { Search, Settings, Minus, Square, X, User, Menu, FolderOpen, Folder, Play, FileText, ExternalLink, FileSearch, Users, Keyboard, Palette } from 'lucide-react';
+import { Search, Settings, Minus, Square, X, FileSearch } from 'lucide-react';
 import { useIsRunning } from '../../store/runStore';
 import { debugClient } from '../../utils/debugClient';
 import { promptDialog } from '../../utils/dialogs';
 import { postJson } from '../../utils/api';
 import { debugStore } from '../../store/debugStore';
 import { GitMenu } from './GitMenu';
-import { tip, useKeymapVersion, effectiveCombo } from '../../utils/keymap';
+import { tip, useKeymapVersion } from '../../utils/keymap';
+import { isNative, native } from '../../utils/native';
+import { MainMenuDropdown } from './main/MainMenuDropdown';
+import { RunDebugControlPill } from './main/RunDebugControlPill';
+import { DeviceSelectorPill } from './main/DeviceSelectorPill';
+import { UserProfileMenu } from './main/UserProfileMenu';
+
+const NO_DRAG = 'button, a, input, select, textarea, [role="button"], .app-region-no-drag';
+const isDragSurface = (t: EventTarget | null) => !(t as HTMLElement | null)?.closest?.(NO_DRAG);
 
 export const MainToolbar: React.FC = () => {
   useKeymapVersion();
   const {
     workspacePath,
-    setWorkspacePath,
-    openFile,
     pickFolder,
     pickFile,
     newScratch,
@@ -43,7 +44,6 @@ export const MainToolbar: React.FC = () => {
     stopRun,
     setSearchEverywhereOpen,
     activeTab,
-    gitNotification,
     initGitRepo,
     selectedRunConfig,
     setSelectedRunConfig,
@@ -60,7 +60,7 @@ export const MainToolbar: React.FC = () => {
   const [settingsSection, setSettingsSection] = useState<SectionId | undefined>(undefined);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
-  const [activeConfig, setActiveConfig] = useState<RunConfig | null>(null);
+  const [activeConfig] = useState<RunConfig | null>(null);
 
   const projectContainerRef = useRef<HTMLDivElement>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -144,6 +144,19 @@ export const MainToolbar: React.FC = () => {
     };
   }, [profileMenuOpen]);
 
+  useEffect(() => {
+    if (!menuOpen && !projectMenuOpen && !profileMenuOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setProjectMenuOpen(false);
+        setProfileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [menuOpen, projectMenuOpen, profileMenuOpen]);
+
   // UNIFIED NATIVE FOLDER PICKER
   const handlePickFolder = async () => {
     setProjectMenuOpen(false);
@@ -161,8 +174,7 @@ export const MainToolbar: React.FC = () => {
   // NEW WINDOW (Electron if the preload exposes newWindow(), otherwise a second browser window with an empty workspace)
   const handleNewWindow = () => {
     setMenuOpen(false);
-    const api = (window as any).electronAPI;
-    if (api?.newWindow) { api.newWindow(); return; }
+    if (isNative) { native.newWindow('?newwin=1'); return; }
     window.open(window.location.href.split(/[?#]/)[0] + '?newwin=1', '_blank');
   };
 
@@ -203,9 +215,8 @@ export const MainToolbar: React.FC = () => {
 
   // DYNAMIC WINDOW CONTROLS (Electron + Browser Fullscreen Support)
   const handleWindowControl = (action: 'minimize' | 'maximize' | 'close') => {
-    const api = (window as any).electronAPI;
-    if (api && typeof api[action] === 'function') {
-      api[action]();
+    if (isNative) {
+      native[action]();
       return;
     }
 
@@ -232,78 +243,47 @@ export const MainToolbar: React.FC = () => {
 
   return (
     <header
-      className="h-10 bg-jb-titlebar text-jb-titlebarText border-b border-jb-titlebarBorder flex items-center justify-between px-2 text-[13px] select-none shrink-0 z-40 relative app-region-drag"
+      className="h-10 bg-jb-titlebar text-jb-titlebarText border-b border-jb-titlebarBorder flex items-center justify-between pl-3.5 pr-2.5 text-[13px] select-none shrink-0 z-40 relative app-region-drag"
       style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+      onMouseDown={(e) => {
+        // Tauri has no CSS app-region: start a native drag (a double click is left to onDoubleClick)
+        if (isNative && e.button === 0 && e.detail === 1 && isDragSurface(e.target)) native.startDrag();
+      }}
       onDoubleClick={(e) => {
-        if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('app-region-drag') || (e.target as HTMLElement).tagName === 'HEADER') {
-          handleWindowControl('maximize');
-        }
+        if (isDragSurface(e.target)) handleWindowControl('maximize');
       }}
     >
       {/* LEFT SECTION */}
       <div
-        className="flex items-center gap-2 shrink-0 app-region-no-drag"
+        className="flex items-center gap-3 shrink-0 app-region-no-drag"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
-        {/* IntelliJ Logo & Main Menu */}
-        <div ref={menuContainerRef} className="relative flex items-center">
-          <div className="flex items-center gap-1 cursor-pointer" onClick={() => setMenuOpen(!menuOpen)}>
-            <JetIDELogo className="w-5 h-5" />
-            <Menu className="w-3.5 h-3.5 text-jb-textMuted hover:text-white" />
-          </div>
-
-          {/* Main Menu Dropdown */}
-          {menuOpen && (
-            <div
-              className="absolute top-8 left-0 bg-jb-menu border border-jb-border shadow-2xl py-1 z-50 w-72 text-[13px] rounded-lg"
-            >
-              <div onClick={handleNewWindow} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between border-b border-jb-border">
-                <span>New Window</span>
-              </div>
-              <div onClick={handleConnectSsh} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between border-b border-jb-border">
-                <span>Connect to SSH Host...</span>
-              </div>
-              <div onClick={handlePickFile} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between">
-                <span>Open File...</span>
-                <span className="text-jb-textDim text-[11px]">{effectiveCombo('openFile')}</span>
-              </div>
-              <div onClick={handlePickFolder} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between">
-                <span>Open Folder...</span>
-                <span className="text-jb-textDim text-[11px]">{effectiveCombo('openFolder')}</span>
-              </div>
-              <div onClick={() => { setMenuOpen(false); void newScratch(); }} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between">
-                <span>New Scratch File...</span>
-                <span className="text-jb-textDim text-[11px]">{effectiveCombo('newScratch')}</span>
-              </div>
-              <div onClick={() => { setMenuOpen(false); setSettingsModalOpen(true); }} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between border-t border-jb-border">
-                <span>Settings...</span>
-                <span className="text-jb-textDim text-[11px]">{effectiveCombo('settings')}</span>
-              </div>
-              <div onClick={() => { setMenuOpen(false); setRunConfigModalOpen(true); }} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between">
-                <span>Edit Configurations...</span>
-                <span className="text-jb-textDim text-[11px]">{effectiveCombo('editConfigurations')}</span>
-              </div>
-              <div onClick={handleRevealInExplorer} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between border-t border-jb-border">
-                <span>{getRevealLabel()}</span>
-              </div>
-              <div onClick={handleShowLogs} className="px-3 py-1.5 hover:bg-jb-hover cursor-pointer flex justify-between">
-                <span>Show Logs in Explorer</span>
-              </div>
-            </div>
-          )}
-        </div>
+        <MainMenuDropdown
+          menuContainerRef={menuContainerRef}
+          menuOpen={menuOpen}
+          onToggleMenu={() => setMenuOpen(!menuOpen)}
+          onNewWindow={handleNewWindow}
+          onConnectSsh={handleConnectSsh}
+          onPickFile={handlePickFile}
+          onPickFolder={handlePickFolder}
+          onNewScratch={() => { setMenuOpen(false); void newScratch(); }}
+          onOpenSettings={() => { setMenuOpen(false); setSettingsModalOpen(true); }}
+          onOpenRunConfigs={() => { setMenuOpen(false); setRunConfigModalOpen(true); }}
+          onRevealInExplorer={handleRevealInExplorer}
+          onShowLogs={handleShowLogs}
+        />
 
         {/* Project Selector Pill */}
         <div ref={projectContainerRef} className="relative">
           <button
             onClick={() => setProjectMenuOpen(!projectMenuOpen)}
-            className="flex items-center gap-1.5 px-2 py-1 rounded bg-jb-sidebar hover:bg-jb-hover border border-jb-border text-white text-[12px] font-medium transition-colors"
+            className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-jb-sidebar hover:bg-jb-hover border border-jb-border text-white text-[12px] font-medium transition-colors"
           >
-            <span className="w-4 h-4 rounded bg-[#E65100] text-white flex items-center justify-center text-[10px] font-bold">
+            <span className="w-4 h-4 rounded bg-[#E65100] text-white flex items-center justify-center text-[10px] font-bold shrink-0">
               {projectInitial}
             </span>
-            <span className="max-w-[120px] truncate">{projectName}</span>
-            <ChevronDownIcon className="w-2.5 h-2.5 text-jb-textDim" />
+            <span className="max-w-[130px] truncate">{projectName}</span>
+            <ChevronDownIcon className="w-2.5 h-2.5 text-jb-textDim shrink-0" />
           </button>
 
           {/* Project & Explorer Menu */}
@@ -318,19 +298,19 @@ export const MainToolbar: React.FC = () => {
             <div className="relative">
               <button
                 onClick={() => setBranchPopupOpen(!branchPopupOpen)}
-                className="flex items-center gap-1.5 px-2 py-1 rounded bg-jb-sidebar hover:bg-jb-hover border border-jb-border text-jb-text text-[12px] transition-colors"
+                className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-jb-sidebar hover:bg-jb-hover border border-jb-border text-jb-text text-[12px] transition-colors"
                 title="Git Branches"
               >
-                <GitBranchIcon className="w-3.5 h-3.5 text-jb-textMuted" />
+                <GitBranchIcon className="w-3.5 h-3.5 text-jb-textMuted shrink-0" />
                 <span className="max-w-[140px] truncate font-medium text-white">{currentBranch}</span>
-                <ChevronDownIcon className="w-2.5 h-2.5 text-jb-textDim" />
+                <ChevronDownIcon className="w-2.5 h-2.5 text-jb-textDim shrink-0" />
               </button>
 
               {branchPopupOpen && <BranchPopup onClose={() => setBranchPopupOpen(false)} />}
             </div>
 
             {/* Git Action Arrows */}
-            <div className="flex items-center gap-0.5 bg-jb-sidebar border border-jb-border rounded px-1 py-0.5">
+            <div className="flex items-center gap-1 bg-jb-sidebar border border-jb-border rounded-md px-1.5 py-0.5">
               <button
                 onClick={pull}
                 className="p-1 rounded hover:bg-jb-hover transition-colors flex items-center gap-0.5"
@@ -353,10 +333,10 @@ export const MainToolbar: React.FC = () => {
         ) : (
           <button
             onClick={initGitRepo}
-            className="flex items-center gap-1.5 px-2 py-1 rounded bg-jb-sidebar hover:bg-jb-hover border border-dashed border-jb-border text-jb-textDim hover:text-white text-[11.5px] transition-colors"
+            className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-jb-sidebar hover:bg-jb-hover border border-dashed border-jb-border text-jb-textDim hover:text-white text-[11.5px] transition-colors"
             title="Project has no Git repository. Click to initialize Git (git init)"
           >
-            <GitBranchIcon className="w-3.5 h-3.5 opacity-60" />
+            <GitBranchIcon className="w-3.5 h-3.5 opacity-60 shrink-0" />
             <span>Enable VCS (git init)</span>
           </button>
         )}
@@ -380,127 +360,31 @@ export const MainToolbar: React.FC = () => {
 
       {/* RIGHT SECTION: RUN CONFIGS, DEBUG, SEARCH, SETTINGS, WINDOW CONTROLS */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {/* Run Configuration Pill */}
-        <div className="flex items-center bg-jb-sidebar border border-jb-border rounded overflow-hidden">
-          <button
-            onClick={() => setRunConfigModalOpen(true)}
-            className="flex items-center gap-1 px-2.5 py-1 hover:bg-jb-hover text-white text-[12px] font-medium"
-            title={tip('Edit Configurations', 'editConfigurations')}
-          >
-            <span className="max-w-[130px] truncate">{activeConfigName}</span>
-            <ChevronDownIcon className="w-2.5 h-2.5 text-jb-textDim" />
-          </button>
+        <DeviceSelectorPill />
+        <RunDebugControlPill
+          activeConfigName={activeConfigName}
+          isRunning={isRunning}
+          onOpenRunConfigs={() => setRunConfigModalOpen(true)}
+          onRun={() => executeRun(effectiveRunConfig || activeTab?.path)}
+          onDebug={async () => {
+            if (debugStore.get().status !== 'idle') { debugClient.command('stop'); return; }
+            if (!activeTab) return;
+            await flushAutoSaves();
+            debugClient.start(activeTab.path, workspacePath);
+          }}
+          onStop={stopRun}
+        />
 
-          {/* Big Green Run Play Triangle */}
-          <button
-            onClick={() => executeRun(effectiveRunConfig || activeTab?.path)}
-            className="p-1.5 hover:bg-jb-hover transition-colors border-l border-jb-border"
-            title={tip('Run', 'run')}
-          >
-            <RunPlayIcon className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Green Debug Bug */}
-          <button
-            onClick={async () => {
-              if (debugStore.get().status !== 'idle') { debugClient.command('stop'); return; }
-              if (!activeTab) return;
-              await flushAutoSaves();
-              debugClient.start(activeTab.path, workspacePath);
-            }}
-            className="p-1.5 hover:bg-jb-hover transition-colors"
-            title="Debug (Shift+F9)"
-          >
-            <DebugBugIcon className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Red Stop Square */}
-          {isRunning && (
-            <button
-              onClick={stopRun}
-              className="p-1.5 hover:bg-jb-hover transition-colors"
-              title="Stop Process (Ctrl+F2)"
-            >
-              <StopSquareIcon className="w-3.5 h-3.5 animate-pulse" />
-            </button>
-          )}
-        </div>
-
-        {/* User Profile */}
-        <div ref={profileContainerRef} className="relative">
-          <button
-            onClick={() => setProfileMenuOpen(!profileMenuOpen)}
-            className={`p-1.5 rounded hover:bg-jb-hover transition-colors ${profileMenuOpen ? 'bg-jb-hover text-white' : 'text-jb-textMuted hover:text-white'}`}
-            title="User Profile & Personas"
-          >
-            <User className="w-3.5 h-3.5" />
-          </button>
-
-          {profileMenuOpen && (
-            <div className="absolute right-0 top-full mt-1.5 w-60 bg-jb-panel border border-jb-border rounded-lg shadow-2xl py-1.5 z-50 text-[12px] animate-fade-in select-none app-region-no-drag">
-              <div className="px-3 py-2 border-b border-jb-border/60 flex items-center gap-2.5">
-                <div className="w-7 h-7 rounded-full bg-jb-blue/20 text-jb-blue border border-jb-blue/40 flex items-center justify-center font-bold text-[12px]">
-                  J
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-white font-medium truncate">JetIDE Workspace</div>
-                  <div className="text-[10.5px] text-jb-textDim truncate">Active Persona: Default</div>
-                </div>
-              </div>
-
-              <div className="py-1">
-                <button
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    setSettingsSection('profiles');
-                    setSettingsModalOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-jb-hover text-jb-text hover:text-white flex items-center gap-2 transition-colors"
-                >
-                  <Users className="w-3.5 h-3.5 text-jb-amber" />
-                  <span>Profiles & Persona Packs</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    setSettingsSection('keymap');
-                    setSettingsModalOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-jb-hover text-jb-text hover:text-white flex items-center gap-2 transition-colors"
-                >
-                  <Keyboard className="w-3.5 h-3.5 text-jb-blue" />
-                  <span>Keyboard Shortcuts (Keymap)</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    setSettingsSection('appearance');
-                    setSettingsModalOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-jb-hover text-jb-text hover:text-white flex items-center gap-2 transition-colors"
-                >
-                  <Palette className="w-3.5 h-3.5 text-purple-400" />
-                  <span>Appearance & Themes</span>
-                </button>
-              </div>
-
-              <div className="border-t border-jb-border/60 pt-1 mt-1">
-                <button
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    setSettingsSection('editor');
-                    setSettingsModalOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-jb-hover text-jb-text hover:text-white flex items-center gap-2 transition-colors"
-                >
-                  <Settings className="w-3.5 h-3.5 text-jb-textDim" />
-                  <span>Settings...</span>
-                  <span className="ml-auto text-[10px] text-jb-textDim font-mono">Ctrl+Alt+S</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+        <UserProfileMenu
+          profileContainerRef={profileContainerRef}
+          profileMenuOpen={profileMenuOpen}
+          onToggleProfileMenu={() => setProfileMenuOpen(!profileMenuOpen)}
+          onOpenSettingsSection={(section) => {
+            setProfileMenuOpen(false);
+            setSettingsSection(section);
+            setSettingsModalOpen(true);
+          }}
+        />
 
         {/* Search Everywhere (Double-Shift) */}
         <button

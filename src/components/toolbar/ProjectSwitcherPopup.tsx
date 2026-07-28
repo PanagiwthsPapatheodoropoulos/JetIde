@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useIDE } from '../../context/IDEContext';
 import { Plus, FolderOpen, GitBranch, Folder, X } from 'lucide-react';
-import { promptDialog } from '../../utils/dialogs';
+import { promptDialog, alertDialog } from '../../utils/dialogs';
 import { joinPath } from '../../utils/paths';
 import { postJson } from '../../utils/api';
+import { cloneRepository } from '../../utils/gitActions';
 
 interface ProjectItem {
   name: string;
@@ -88,39 +89,14 @@ export const ProjectSwitcherPopup: React.FC<ProjectSwitcherPopupProps> = ({ onCl
     await pickFolder();
   };
 
-  const handleNewProject = async () => {
+  const handleNewProject = () => {
     onClose();
-    const name = await promptDialog('Enter new project name:');
-    if (!name?.trim()) return;
-    if (/[\\/:*?"<>|]/.test(name) || name.trim() === '.' || name.trim() === '..') { alert('Project names cannot contain \\ / : * ? " < > |'); return; }
-    try {
-      const env = await (await fetch('/api/env/detect')).json().catch(() => ({}));
-      const parentDir = await promptDialog('Create the project in:', env?.env?.desktop || env?.env?.home || '');
-      if (!parentDir?.trim()) return;
-      const data = await postJson<{ path: string }>('/api/fs/create-project', { parentDir: parentDir.trim(), name: name.trim() });
-      if (data.path) setWorkspacePath(data.path);
-    } catch (e: any) {
-      alert(`Failed to create project: ${e.message}`);
-    }
+    window.dispatchEvent(new CustomEvent('jetide:new-project'));
   };
 
   const handleGetFromVCS = async () => {
     onClose();
-    const repoUrl = await promptDialog('Enter Git repository URL (https://github.com/user/repo.git):');
-    if (!repoUrl?.trim()) return;
-    try {
-      const env = await (await fetch('/api/env/detect')).json().catch(() => ({}));
-      const res = await fetch('/api/git/clone', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: repoUrl.trim(), parentDir: env?.env?.desktop || env?.env?.home }),
-      });
-      const data = await res.json();
-      if (data.success && data.path) setWorkspacePath(data.path);
-      else alert(data.error || 'Git clone failed');
-    } catch (e: any) {
-      alert(`Git Clone failed: ${e.message}`);
-    }
+    await cloneRepository((path) => setWorkspacePath(path));
   };
 
 
