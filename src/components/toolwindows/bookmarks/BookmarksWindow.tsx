@@ -39,6 +39,7 @@ export const BookmarksWindow: React.FC = () => {
     try {
       localStorage.setItem(`jetide_bookmarks_${workspacePath}`, JSON.stringify(items));
     } catch {}
+    window.dispatchEvent(new CustomEvent('jetide:bookmarks-changed'));
   };
 
   const addCurrentLineBookmark = () => {
