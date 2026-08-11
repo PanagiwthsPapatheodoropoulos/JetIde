@@ -1,28 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
 import { useIDE } from '../../../context/IDEContext';
-import {
-  RefreshCw,
-  CheckSquare,
-  Square,
-  MinusSquare,
-  ChevronDown,
-  ChevronRight,
-  GitCompare,
-  Plus,
-  Undo2,
-  Trash2,
-  ExternalLink,
-  Terminal,
-  AlertTriangle,
-  GitBranch
-} from 'lucide-react';
-import { getFileIcon } from '../../icons/FileIcons';
+import { CheckSquare, Square, MinusSquare, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
+import { parseGitRemoteHost, Remote, GitHostDetails } from '../../../utils/gitHost';
+import { ManageRemotesModal } from '../../modals/ManageRemotesModal';
 import { DiffViewerModal } from '../../editor/DiffViewerModal';
 import { useModifiedIds } from '../../../store/tabStore';
 import { isAbsolute, joinPath } from '../../../utils/paths';
 import { ConflictResolverModal } from '../../modals/ConflictResolverModal';
-import { StashMenu } from './StashMenu';
+import { confirmDialog } from '../../../utils/dialogs';
+import { CommitHeaderAndRemoteBar } from './CommitHeaderAndRemoteBar';
+import { CommitFileRow, isExcludedInternal } from './CommitFileRow';
+import { CommitContextMenu, CommitContextMenuState } from './CommitContextMenu';
 
 export const CommitWindow: React.FC = () => {
   const {
@@ -34,7 +22,6 @@ export const CommitWindow: React.FC = () => {
     openFile,
     deleteFileAndTabs,
     addToVcs,
-    rollbackFiles,
     openRollbackModal,
     tabs
   } = useIDE();
@@ -46,6 +33,61 @@ export const CommitWindow: React.FC = () => {
   const [focusedFile, setFocusedFile] = useState<string | null>(null);
   const [conflictFile, setConflictFile] = useState<string | null>(null);
   const [repoList, setRepoList] = useState<Array<{ path: string; name: string; rel: string }>>([]);
+  const [remotes, setRemotes] = useState<Remote[]>([]);
+  const [manageRemotesOpen, setManageRemotesOpen] = useState(false);
+
+  const activeRepoPath = gitStatus?.repoPath || workspacePath;
+
+  const loadRemotes = React.useCallback(async () => {
+    if (!activeRepoPath) return;
+    try {
+      const res = await fetch(`/api/git/remotes?path=${encodeURIComponent(activeRepoPath)}`);
+      const data = await res.json();
+      if (data.success && Array.isArray(data.remotes)) {
+        setRemotes(data.remotes);
+      }
+    } catch {
+      // Fallback: uses gitStatus.remotes
+    }
+  }, [activeRepoPath]);
+
+  useEffect(() => {
+    void loadRemotes();
+  }, [loadRemotes]);
+
+  useEffect(() => {
+    const handleRefresh = () => { void loadRemotes(); };
+    window.addEventListener('jetide:git-refresh', handleRefresh);
+    return () => window.removeEventListener('jetide:git-refresh', handleRefresh);
+  }, [loadRemotes]);
+
+  const remoteHostDetails = React.useMemo<GitHostDetails | null>(() => {
+    if (remotes.length > 0) {
+      const primary = remotes.find(r => r.name === 'origin') || remotes[0];
+      const parsed = parseGitRemoteHost(primary.fetchUrl || primary.pushUrl, primary.name);
+      if (parsed) return parsed;
+    }
+    if (gitStatus?.remotes && gitStatus.remotes.length > 0) {
+      const primary = gitStatus.remotes.find(r => r.name === 'origin') || gitStatus.remotes[0];
+      const url = primary.fetchUrl || primary.url || primary.pushUrl || '';
+      const parsed = parseGitRemoteHost(url, primary.name);
+      if (parsed) return parsed;
+    }
+    return null;
+  }, [remotes, gitStatus?.remotes]);
+
+  const allRemotesCount = remotes.length > 0 ? remotes.length : (gitStatus?.remotes?.length || 0);
+
+  const openRemoteWeb = (url: string) => {
+    if (!/^https?:\/\//i.test(url)) return;
+    fetch('/api/env/open-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+  };
 
   useEffect(() => {
     if (!workspacePath) return;
@@ -64,18 +106,7 @@ export const CommitWindow: React.FC = () => {
   const [isUnversionedOpen, setIsUnversionedOpen] = useState(true);
 
   // Context Menu state
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    file: string;
-    isUnversioned: boolean;
-  } | null>(null);
-
-  // Helper to filter out internal metadata directories like .jetide and .git
-  const isExcludedInternal = (p: string) => {
-    const norm = p.replace(/\\/g, '/').toLowerCase();
-    return norm === '.jetide' || norm.startsWith('.jetide/') || norm === '.git' || norm.startsWith('.git/');
-  };
+  const [contextMenu, setContextMenu] = useState<CommitContextMenuState | null>(null);
 
   // Get changes and unversioned lists dynamically from gitStatus & active tabs
   const unversioned = React.useMemo(() => {
@@ -209,113 +240,41 @@ export const CommitWindow: React.FC = () => {
 
   // Keyboard shortcuts: scoped to this panel (a window listener used to delete files while another panel had focus)
   const handleKey = async (e: React.KeyboardEvent) => {
-      if (!focusedFile) return;
-      const targetTag = (e.target as HTMLElement)?.tagName;
-      if (['INPUT', 'TEXTAREA'].includes(targetTag)) return;
+    if (!focusedFile) return;
+    const targetTag = (e.target as HTMLElement)?.tagName;
+    if (['INPUT', 'TEXTAREA'].includes(targetTag)) return;
 
-      const fullPath = getFullPath(focusedFile);
-      const fileName = focusedFile.split(/[\\/]/).pop() || focusedFile;
+    const fullPath = getFullPath(focusedFile);
+    const fileName = focusedFile.split(/[\\/]/).pop() || focusedFile;
 
-      if (e.key === 'Delete') {
-        e.preventDefault();
-        if (window.confirm(`Permanently delete '${fileName}'? This cannot be undone.`)) {
-          await deleteFileAndTabs(fullPath);
-          setFocusedFile(null);
-        }
-      } else if (e.key === 'F4') {
-        e.preventDefault();
-        await openFile(fullPath, fileName);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        setDiffFile(focusedFile);
-      } else if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'a' && unversioned.includes(focusedFile)) {
-        e.preventDefault();
-        await addToVcs(focusedFile);
-      } else if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        const targets = selectedFiles.has(focusedFile) && selectedFiles.size > 1
-          ? Array.from(selectedFiles)
-          : [focusedFile];
-        openRollbackModal(targets);
+    if (e.key === 'Delete') {
+      e.preventDefault();
+      const ok = await confirmDialog({
+        title: 'Move to Trash',
+        message: `Move '${fileName}' to Trash?`,
+        okText: 'Move to Trash',
+        danger: true,
+      });
+      if (ok) {
+        await deleteFileAndTabs(fullPath);
+        setFocusedFile(null);
       }
-    };
-
-  const getFileTextColor = (file: string, isUnv: boolean) => {
-    if (isUnv) return 'text-jb-vcsNew'; // Untracked/new
-    // Try multiple key formats that the backend may store under
-    const normFwd = file.replace(/\\/g, '/');
-    const normBack = file.replace(/\//g, '\\');
-    const statuses = gitStatus?.fileStatuses;
-    const st = statuses?.[normFwd] ?? statuses?.[normBack] ?? statuses?.[file];
-    if (st === 'deleted') return 'text-jb-vcsDeleted line-through';
-    if (st === 'added') return 'text-jb-vcsAdded';
-    if (st === 'untracked') return 'text-jb-vcsNew';
-    return 'text-jb-vcsModified'; // Modified
-  };
-
-
-  const renderFileRow = (file: string, isUnv: boolean) => {
-    const isChecked = selectedFiles.has(file);
-    const isFocused = focusedFile === file;
-    const trimmedFile = file.replace(/[\\/]+$/, '');          // untracked folders come back as "dir/"
-    const fileName = trimmedFile.split(/[\\/]/).pop() || file;
-    const dirPart = trimmedFile.includes('/') || trimmedFile.includes('\\')
-      ? trimmedFile.substring(0, Math.max(trimmedFile.lastIndexOf('/'), trimmedFile.lastIndexOf('\\')))
-      : '';
-
-    return (
-      <div
-        key={file}
-        onClick={() => {
-          setFocusedFile(file);
-          toggleFile(file);
-        }}
-        onDoubleClick={(e) => {
-          e.stopPropagation();
-          setDiffFile(file);
-        }}
-        onContextMenu={(e) => handleContextMenu(e, file, isUnv)}
-        className={`group flex items-center justify-between py-1 px-2.5 rounded cursor-pointer text-[12px] transition-colors ${
-          isFocused ? 'bg-jb-selection' : 'hover:bg-jb-hover'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <div
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleFile(file);
-            }}
-            className="shrink-0 cursor-pointer"
-          >
-            {isChecked ? (
-              <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />
-            ) : (
-              <Square className="w-3.5 h-3.5 text-jb-textDim" />
-            )}
-          </div>
-          <span className="shrink-0">{getFileIcon(fileName)}</span>
-          <span className={`truncate font-medium ${getFileTextColor(file, isUnv)}`}>
-            {fileName}
-          </span>
-          {dirPart && (
-            <span className="truncate text-[11px] text-jb-textDim/80 ml-1">
-              ({dirPart})
-            </span>
-          )}
-        </div>
-
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            setDiffFile(file);
-          }}
-          className="opacity-0 group-hover:opacity-100 p-1 hover:bg-jb-panel rounded text-jb-textDim hover:text-white transition-opacity shrink-0"
-          title="Show Diff (Ctrl+D)"
-        >
-          <GitCompare className="w-3.5 h-3.5 text-jb-blue" />
-        </button>
-      </div>
-    );
+    } else if (e.key === 'F4') {
+      e.preventDefault();
+      await openFile(fullPath, fileName);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      setDiffFile(focusedFile);
+    } else if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'a' && unversioned.includes(focusedFile)) {
+      e.preventDefault();
+      await addToVcs(focusedFile);
+    } else if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      const targets = selectedFiles.has(focusedFile) && selectedFiles.size > 1
+        ? Array.from(selectedFiles)
+        : [focusedFile];
+      openRollbackModal(targets);
+    }
   };
 
   const changesCheckState = getGroupCheckState(changes);
@@ -327,42 +286,15 @@ export const CommitWindow: React.FC = () => {
       onKeyDown={handleKey}
       className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-[13px] overflow-hidden outline-none"
     >
-      {/* HEADER */}
-      <div className="h-9 px-3 border-b border-jb-border flex items-center justify-between bg-jb-sidebar text-jb-text shrink-0 gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="font-semibold text-[12px] uppercase tracking-wider text-jb-textMuted shrink-0">Commit</span>
-          {gitStatus?.isGit && (
-            <div
-              className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-jb-bg/90 border border-jb-border/70 text-[11px] font-mono text-jb-text hover:border-jb-border max-w-[210px] truncate transition-colors shadow-sm cursor-default"
-              title={`${gitStatus.repoName || 'Repo'}: ${gitStatus.branch || 'HEAD'}${gitStatus.upstream ? `\nTracking: ${gitStatus.upstream}` : ''}${gitStatus.repoPath ? `\nPath: ${gitStatus.repoPath}` : ''}${repoList.length > 1 ? `\n(${repoList.length} repositories in workspace)` : ''}`}
-            >
-              <GitBranch className="w-3 h-3 text-jb-blue shrink-0" />
-              <span className="font-semibold text-jb-textDim shrink-0 truncate max-w-[85px]">{gitStatus.repoName || 'repo'}:</span>
-              <span className="text-white truncate font-medium">{gitStatus.branch || 'HEAD'}</span>
-              {(Boolean(gitStatus.ahead) || Boolean(gitStatus.behind)) && (
-                <span className="flex items-center gap-0.5 text-[10px] text-jb-textDim font-sans shrink-0 ml-0.5">
-                  {(gitStatus.ahead ?? 0) > 0 && <span className="text-jb-green font-semibold">↑{gitStatus.ahead}</span>}
-                  {(gitStatus.behind ?? 0) > 0 && <span className="text-jb-blue font-semibold">↓{gitStatus.behind}</span>}
-                </span>
-              )}
-            </div>
-          )}
-          {repoList.length > 1 && (
-            <span
-              className="px-1.5 py-0.2 rounded bg-jb-hover/80 text-[10px] text-jb-textDim font-sans shrink-0"
-              title={`Repositories in workspace:\n${repoList.map((r) => `• ${r.name} (${r.rel || '.'})`).join('\n')}`}
-            >
-              +{repoList.length - 1} repos
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
-          <StashMenu />
-          <button onClick={() => refreshGit()} className="p-1 text-jb-textDim hover:text-white rounded" title="Refresh Git Status">
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+      <CommitHeaderAndRemoteBar
+        gitStatus={gitStatus}
+        repoList={repoList}
+        remoteHostDetails={remoteHostDetails}
+        allRemotesCount={allRemotesCount}
+        onRefresh={() => { refreshGit(); void loadRemotes(); }}
+        onOpenRemoteWeb={openRemoteWeb}
+        onOpenManageRemotes={() => setManageRemotesOpen(true)}
+      />
 
       {/* CHANGELISTS LIST */}
       <div className="flex-1 overflow-y-auto p-1.5 space-y-2">
@@ -417,7 +349,20 @@ export const CommitWindow: React.FC = () => {
                   No tracked changes
                 </div>
               ) : (
-                changes.map((file) => renderFileRow(file, false))
+                changes.map((file) => (
+                  <CommitFileRow
+                    key={file}
+                    file={file}
+                    isUnv={false}
+                    isChecked={selectedFiles.has(file)}
+                    isFocused={focusedFile === file}
+                    fileStatuses={gitStatus?.fileStatuses}
+                    onSelectAndToggle={(f) => { setFocusedFile(f); toggleFile(f); }}
+                    onToggleCheckbox={toggleFile}
+                    onOpenDiff={setDiffFile}
+                    onContextMenu={handleContextMenu}
+                  />
+                ))
               )}
             </div>
           )}
@@ -457,7 +402,20 @@ export const CommitWindow: React.FC = () => {
                   No unversioned files
                 </div>
               ) : (
-                unversioned.map((file) => renderFileRow(file, true))
+                unversioned.map((file) => (
+                  <CommitFileRow
+                    key={file}
+                    file={file}
+                    isUnv={true}
+                    isChecked={selectedFiles.has(file)}
+                    isFocused={focusedFile === file}
+                    fileStatuses={gitStatus?.fileStatuses}
+                    onSelectAndToggle={(f) => { setFocusedFile(f); toggleFile(f); }}
+                    onToggleCheckbox={toggleFile}
+                    onOpenDiff={setDiffFile}
+                    onContextMenu={handleContextMenu}
+                  />
+                ))
               )}
             </div>
           )}
@@ -514,117 +472,34 @@ export const CommitWindow: React.FC = () => {
         </div>
       </div>
 
-      {/* CONTEXT MENU (Rendered via Portal to eliminate stacking / clipping) */}
-      {contextMenu &&
-        createPortal(
-          <div
-            data-ctx-menu
-            className="fixed bg-jb-menu border border-jb-border/90 shadow-2xl rounded py-1 min-w-[220px] max-w-xs z-[9999] text-[12px] text-jb-text select-none animate-in fade-in zoom-in-95 duration-75"
-            style={{ top: contextMenu.y, left: contextMenu.x }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {contextMenu.isUnversioned && (
-              <button
-                onClick={async () => {
-                  await addToVcs(contextMenu.file);
-                  setContextMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between whitespace-nowrap"
-              >
-                <span className="flex items-center gap-2">
-                  <Plus className="w-3.5 h-3.5 text-jb-green" />
-                  Add to VCS
-                </span>
-                <span className="text-[10px] text-jb-textDim ml-4">Ctrl+Alt+A</span>
-              </button>
-            )}
-
-            <button
-              onClick={() => {
-                const targets = selectedFiles.has(contextMenu.file) && selectedFiles.size > 1
-                  ? Array.from(selectedFiles)
-                  : [contextMenu.file];
-                openRollbackModal(targets);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between whitespace-nowrap"
-            >
-              <span className="flex items-center gap-2">
-                <Undo2 className="w-3.5 h-3.5 text-jb-amber" />
-                Rollback...
-              </span>
-              <span className="text-[10px] text-jb-textDim ml-4">Ctrl+Alt+Z</span>
-            </button>
-
-            <button
-              onClick={() => {
-                setDiffFile(contextMenu.file);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between whitespace-nowrap"
-            >
-              <span className="flex items-center gap-2">
-                <GitCompare className="w-3.5 h-3.5 text-jb-blue" />
-                Show Diff
-              </span>
-              <span className="text-[10px] text-jb-textDim ml-4">Ctrl+D</span>
-            </button>
-
-            <button
-              onClick={async () => {
-                const fullPath = getFullPath(contextMenu.file);
-                const fileName = contextMenu.file.split(/[\\/]/).pop() || contextMenu.file;
-                await openFile(fullPath, fileName);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center justify-between whitespace-nowrap"
-            >
-              <span className="flex items-center gap-2">
-                <ExternalLink className="w-3.5 h-3.5 text-jb-textDim" />
-                Jump to Source
-              </span>
-              <span className="text-[10px] text-jb-textDim ml-4">F4</span>
-            </button>
-
-            <button
-              onClick={() => {
-                const fullPath = getFullPath(contextMenu.file);
-                const dir = contextMenu.file.includes('/') || contextMenu.file.includes('\\')
-                  ? fullPath.substring(0, Math.max(fullPath.lastIndexOf('/'), fullPath.lastIndexOf('\\')))
-                  : (workspacePath || '');
-                window.dispatchEvent(new CustomEvent('jetide:open-terminal', { detail: { cwd: dir } }));
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-jb-selection hover:text-white flex items-center gap-2 whitespace-nowrap"
-            >
-              <Terminal className="w-3.5 h-3.5 text-jb-textDim" />
-              <span>Open in Terminal</span>
-            </button>
-
-            <div className="h-px bg-jb-border/60 my-1" />
-
-            <button
-              onClick={async () => {
-                const fullPath = getFullPath(contextMenu.file);
-                setContextMenu(null);
-                if (window.confirm(`Permanently delete '${contextMenu.file}'? This cannot be undone.`)) {
-                  await deleteFileAndTabs(fullPath);
-                  setFocusedFile(null);
-                }
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-red-700 hover:text-white text-[#E5534B] flex items-center justify-between whitespace-nowrap"
-            >
-              <span className="flex items-center gap-2">
-                <Trash2 className="w-3.5 h-3.5" />
-                Delete...
-              </span>
-              <span className="text-[10px] text-jb-textDim ml-4">Del</span>
-            </button>
-          </div>,
-          document.body
-        )}
+      {contextMenu && (
+        <CommitContextMenu
+          contextMenu={contextMenu}
+          selectedFiles={selectedFiles}
+          workspacePath={workspacePath}
+          getFullPath={getFullPath}
+          addToVcs={addToVcs}
+          openRollbackModal={openRollbackModal}
+          openFile={openFile}
+          deleteFileAndTabs={deleteFileAndTabs}
+          onOpenDiff={setDiffFile}
+          onClearFocus={() => setFocusedFile(null)}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
 
       <ConflictResolverModal file={conflictFile} onClose={() => setConflictFile(null)} />
+
+      {manageRemotesOpen && (
+        <ManageRemotesModal
+          repo={gitStatus?.repoPath || workspacePath}
+          onClose={() => {
+            setManageRemotesOpen(false);
+            void loadRemotes();
+            refreshGit();
+          }}
+        />
+      )}
 
       {/* DIFF MODAL */}
       <DiffViewerModal
