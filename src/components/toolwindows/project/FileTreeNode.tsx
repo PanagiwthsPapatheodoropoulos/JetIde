@@ -9,7 +9,7 @@ import { dirname } from '../../../utils/paths';
 import { useIDESelect, ideActions } from '../../../store/ideStore';
 import { getExpanded } from './expandedCache';
 import { ProjectContextMenu } from './ProjectContextMenu';
-import { deleteNode, duplicateNode, pasteInto, renameNode } from './fileActions';
+import { deleteNode, duplicateNode, pasteInto, renameNode, requestMove, dragState, canDropOn, setDragOver, endDrag, subscribeDragOver } from './fileActions';
 
 interface FileTreeNodeProps { node: FileItem; level: number }
 
@@ -23,6 +23,27 @@ const FileTreeNodeImpl: React.FC<FileTreeNodeProps> = ({ node, level }) => {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [javaModalOpen, setJavaModalOpen] = useState(false);
   const [packageModalOpen, setPackageModalOpen] = useState(false);
+  const [dropOver, setDropOver] = useState(false);
+  const [shown, setShown] = useState(300);          // huge folders render in chunks instead of thousands of rows at once
+
+  // highlight follows the single "hovered drop folder" kept in fileActions
+  React.useEffect(() => {
+    if (!node.isDir) return;
+    const me = node.path.replace(/\\/g, '/').toLowerCase();
+    return subscribeDragOver((p) => setDropOver(!!p && p.replace(/\\/g, '/').toLowerCase() === me));
+  }, [node.path, node.isDir]);
+
+  // after a move: open the folder the file landed in
+  React.useEffect(() => {
+    if (!node.isDir) return;
+    const me = node.path.replace(/\\/g, '/').toLowerCase();
+    const on = (e: Event) => {
+      const ps: string[] = (e as CustomEvent).detail?.paths || [];
+      if (ps.some((p) => p.replace(/\\/g, '/').toLowerCase() === me)) setIsOpen(true);
+    };
+    window.addEventListener('jetide:expand-paths', on);
+    return () => window.removeEventListener('jetide:expand-paths', on);
+  }, [node.path, node.isDir]);
 
   React.useEffect(() => {
     if (node.children !== undefined) { setChildren(node.children); return; }
@@ -145,7 +166,14 @@ const FileTreeNodeImpl: React.FC<FileTreeNodeProps> = ({ node, level }) => {
   const handleClick = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!node.isDir) { void ideActions.openFile(node.path, node.name); return; }
-    if (!isOpen) {
+    const next = !isOpen;
+    setIsOpen(next);
+    try {
+      const set = getExpanded(workspacePath);
+      if (next) set.add(node.path); else set.delete(node.path);
+      localStorage.setItem(`jetide_expanded_${workspacePath}`, JSON.stringify([...set]));
+    } catch {}
+    if (next && (!children || children.length === 0)) {
       setIsLoading(true);
       try {
         const d = await (await fetch(`/api/fs/children?path=${encodeURIComponent(node.path)}`)).json();
@@ -153,15 +181,6 @@ const FileTreeNodeImpl: React.FC<FileTreeNodeProps> = ({ node, level }) => {
       } catch {}
       setIsLoading(false);
     }
-    setIsOpen((prev) => {
-      const next = !prev;
-      try {
-        const set = getExpanded(workspacePath);
-        if (next) set.add(node.path); else set.delete(node.path);
-        localStorage.setItem(`jetide_expanded_${workspacePath}`, JSON.stringify([...set]));
-      } catch {}
-      return next;
-    });
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -181,21 +200,59 @@ const FileTreeNodeImpl: React.FC<FileTreeNodeProps> = ({ node, level }) => {
     else if (mod && !e.shiftKey && !e.altKey && (k === 'c' || k === 'x')) { stop(); fileClipboard.set({ paths: [node.path], mode: k === 'x' ? 'cut' : 'copy' }); }
     else if (mod && !e.shiftKey && !e.altKey && k === 'v') { stop(); await pasteInto(node.isDir ? node.path : dirname(node.path)); }
     else if (e.key === 'F2' || (e.shiftKey && e.key === 'F6')) { stop(); await renameNode(node); }
-    else if (e.key === 'Enter') { e.stopPropagation(); if (!node.isDir) void ideActions.openFile(node.path, node.name); }
+    else if (e.key === 'F6' && !e.shiftKey && !mod && !e.altKey) { stop(); requestMove({ path: node.path, name: node.name, isDir: node.isDir }); }
+    else if (e.key === 'ArrowRight' && node.isDir && !isOpen) { stop(); void handleClick(e as any); }
+    else if (e.key === 'ArrowLeft' && node.isDir && isOpen) { stop(); void handleClick(e as any); }
+    else if (e.key === 'Enter') { stop(); if (node.isDir) void handleClick(e as any); else void ideActions.openFile(node.path, node.name); }
+  };
+
+  const handleDragStart = (e: React.DragEvent) => {
+    e.stopPropagation();
+    dragState.src = { path: node.path, name: node.name, isDir: node.isDir };
+    e.dataTransfer.setData('application/x-jetide-move', JSON.stringify(dragState.src));
+    e.dataTransfer.setData('text/plain', node.path);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  // attached to the OUTER div of a folder: the nearest folder always wins (files inside it bubble up to it)
+  const handleDragOver = (e: React.DragEvent) => {
+    e.stopPropagation();
+    const src = dragState.src;
+    if (!src || !canDropOn(src, node.path)) { setDragOver(null); return; }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOver(node.path);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const src = dragState.src;
+    endDrag();
+    if (src && canDropOn(src, node.path)) requestMove(src, node.path);   // opens the Move dialog prefilled with this folder
   };
 
   const contextDir = node.isDir ? node.path : dirname(node.path);
 
   return (
-    <div>
+    <div
+      onDragOver={node.isDir ? handleDragOver : undefined}
+      onDrop={node.isDir ? handleDrop : undefined}
+    >
       <div
+        role="treeitem"
+        aria-expanded={node.isDir ? isOpen : undefined}
+        aria-label={node.name}
         onClick={handleClick}
         onContextMenu={handleContextMenu}
+        draggable
+        onDragStart={handleDragStart}
+        onDragEnd={endDrag}
         tabIndex={0}
         onKeyDown={handleKeyDown}
         style={{ paddingLeft: `${level * 14 + 6}px` }}
         className={`flex items-center gap-1.5 py-0.5 pr-2 cursor-pointer text-[12.5px] rounded-sm group relative outline-none focus:ring-1 focus:ring-jb-blue/40 ${
-          isActive ? 'bg-[#2e436e] text-white font-medium' : menu ? 'bg-jb-hover' : 'hover:bg-jb-hover'
+          dropOver ? 'bg-jb-blue/20 ring-1 ring-jb-blue' : isActive ? 'bg-[#2e436e] text-white font-medium' : menu ? 'bg-jb-hover' : 'hover:bg-jb-hover'
         }`}
       >
         {node.isDir ? (
@@ -215,7 +272,18 @@ const FileTreeNodeImpl: React.FC<FileTreeNodeProps> = ({ node, level }) => {
           {isLoading ? (
             <div style={{ paddingLeft: `${(level + 1) * 14 + 6}px` }} className="text-[11px] text-jb-textDim py-0.5 animate-pulse">Loading...</div>
           ) : children && children.length > 0 ? (
-            children.map((child) => <FileTreeNode key={child.path} node={child} level={level + 1} />)
+            <>
+              {children.slice(0, shown).map((child) => <FileTreeNode key={child.path} node={child} level={level + 1} />)}
+              {children.length > shown && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); setShown((n) => n + 500); }}
+                  style={{ paddingLeft: `${(level + 1) * 14 + 6}px` }}
+                  className="w-full text-left text-[11.5px] text-jb-blue hover:underline py-0.5"
+                >
+                  Show {Math.min(500, children.length - shown)} more… ({children.length - shown} hidden)
+                </button>
+              )}
+            </>
           ) : null}
         </div>
       )}

@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { useIDE } from '../../../context/IDEContext';
+import { useIDESelect, ideActions } from '../../../store/ideStore';
 import { FileTreeNode } from './FileTreeNode';
 import { clearExpandedCache } from './expandedCache';
 import { NewJavaClassModal } from '../../modals/NewJavaClassModal';
 import { NewPackageModal } from '../../modals/NewPackageModal';
 import { ProjectContextMenu } from './ProjectContextMenu';
+import { dragState, canDropOn, requestMove, setDragOver, endDrag, subscribeDragOver } from './fileActions';
 import { getRevealLabel, revealInFileManager } from '../../../utils/reveal';
 import { postJson } from '../../../utils/api';
+import { alertDialog } from '../../../utils/dialogs';
 import { joinPath, basename } from '../../../utils/paths';
 import { JavaClassIcon, PackageFolderIcon } from '../../icons/FileIcons';
 import {
@@ -23,8 +25,11 @@ import {
   ExternalLink,
 } from 'lucide-react';
 
-export const ProjectTree: React.FC = () => {
-  const { workspaceTree, workspacePath, setWorkspacePath, refreshTree, pickFolder } = useIDE();
+const ProjectTreeImpl: React.FC = () => {
+  const workspaceTree = useIDESelect((s) => s.workspaceTree);
+  const workspacePath = useIDESelect((s) => s.workspacePath);
+  const refreshTree = ideActions.refreshTree;
+  const pickFolder = ideActions.pickFolder;
   const [newModalOpen, setNewModalOpen] = useState<'file' | 'folder' | null>(null);
   const [newName, setNewName] = useState('');
   const [collapseVersion, setCollapseVersion] = useState(0);
@@ -39,6 +44,26 @@ export const ProjectTree: React.FC = () => {
 
   const [javaModalOpen, setJavaModalOpen] = useState(false);
   const [packageModalOpen, setPackageModalOpen] = useState(false);
+  const [rootDrop, setRootDrop] = useState(false);
+
+  useEffect(() => subscribeDragOver((p) => setRootDrop(!!p && p === workspacePath)), [workspacePath]);
+
+  const onRootDragOver = (e: React.DragEvent) => {
+    const src = dragState.src;
+    if (!src || !workspacePath || !canDropOn(src, workspacePath)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOver(workspacePath);
+  };
+  const onRootDragLeave = (e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(null);
+  };
+  const onRootDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const src = dragState.src;
+    endDrag();
+    if (src && workspacePath && canDropOn(src, workspacePath)) requestMove(src, workspacePath);
+  };
 
   useEffect(() => {
     if (!newMenuOpen) return;
@@ -65,7 +90,7 @@ export const ProjectTree: React.FC = () => {
     try {
       await postJson('/api/fs/create', { targetPath, isDir: newModalOpen === 'folder' });
     } catch (err: any) {
-      alert(`Could not create '${newName.trim()}': ${err.message}`);
+      await alertDialog({ title: 'Creation Failed', message: `Could not create '${newName.trim()}': ${err.message}`, icon: 'danger' });
       return;                                  // keep the dialog open so the name can be fixed
     }
 
@@ -182,7 +207,13 @@ export const ProjectTree: React.FC = () => {
       </div>
 
       {/* TREE LIST */}
-      <div className="flex-1 overflow-y-auto py-1 flex flex-col" onContextMenu={openRootMenu}>
+      <div
+        className={`flex-1 overflow-y-auto py-1 flex flex-col ${rootDrop ? 'bg-jb-blue/10 ring-1 ring-inset ring-jb-blue' : ''}`}
+        onContextMenu={openRootMenu}
+        onDragOver={onRootDragOver}
+        onDragLeave={onRootDragLeave}
+        onDrop={onRootDrop}
+      >
         <div className="shrink-0">
           {workspaceTree.map((node) => (
             <FileTreeNode key={`${node.path}-${collapseVersion}`} node={node} level={0} />
@@ -219,6 +250,7 @@ export const ProjectTree: React.FC = () => {
               placeholder={newModalOpen === 'file' ? 'FileName.java / script.py' : 'directory_name'}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') setNewModalOpen(null); }}
               autoFocus
               className="w-full px-2.5 py-1.5 bg-jb-bg border border-jb-border rounded text-white text-[12px] outline-none focus:border-jb-blue mb-3"
             />
@@ -257,3 +289,4 @@ export const ProjectTree: React.FC = () => {
     </div>
   );
 };
+export const ProjectTree = React.memo(ProjectTreeImpl);

@@ -1,6 +1,8 @@
-import { ideActions } from '../../../store/ideStore';
+import { ideActions, ideStore } from '../../../store/ideStore';
+import { tabStore } from '../../../store/tabStore';
+import { getExpanded } from './expandedCache';
 import { fileClipboard } from '../../../store/clipboardStore';
-import { promptDialog } from '../../../utils/dialogs';
+import { promptDialog, confirmDialog } from '../../../utils/dialogs';
 import { dirname, joinPath } from '../../../utils/paths';
 import { postJson } from '../../../utils/api';
 
@@ -51,7 +53,13 @@ export async function duplicateNode(n: NodeRef) {
 }
 
 export async function deleteNode(n: NodeRef) {
-  if (!window.confirm(`Move '${n.name}' to the trash?`)) return;
+  const ok = await confirmDialog({
+    title: n.isDir ? 'Delete Directory' : 'Delete File',
+    message: `Move '${n.name}' to the trash?`,
+    okText: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
   await ideActions.deleteFileAndTabs(n.path);
 }
 
@@ -109,4 +117,71 @@ export async function compareFiles(file1: string, file2: string) {
       }
     }));
   } catch (e) { fail('Compare failed', e); }
+}
+
+// ===================== Move refactoring (drag & drop / F6) =====================
+const nk = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+/** The node being dragged (dragover cannot read dataTransfer data, so it lives here) + which folder is highlighted. */
+export const dragState: { src: NodeRef | null; over: string | null } = { src: null, over: null };
+const overSubs = new Set<(p: string | null) => void>();
+export const subscribeDragOver = (fn: (p: string | null) => void) => { overSubs.add(fn); return () => { overSubs.delete(fn); }; };
+export function setDragOver(p: string | null) {
+  if (dragState.over === p) return;
+  dragState.over = p;
+  overSubs.forEach((f) => f(p));
+}
+export function endDrag() { dragState.src = null; setDragOver(null); }
+
+export function canDropOn(src: NodeRef, targetDir: string): boolean {
+  const s = nk(src.path), t = nk(targetDir);
+  if (!s || !t || s === t) return false;
+  if (nk(dirname(src.path)) === t) return false;           // already there
+  if (src.isDir && t.startsWith(s + '/')) return false;    // folder into itself / its own subfolder
+  return true;
+}
+
+/** Opens the Move dialog (hosted in App.tsx). */
+export const requestMove = (n: NodeRef, destDir?: string) =>
+  window.dispatchEvent(new CustomEvent('jetide:move-refactor', { detail: { path: n.path, name: n.name, isDir: n.isDir, destDir } }));
+
+function expandInTree(ws: string, dir: string): string[] {
+  const paths: string[] = [];
+  try {
+    const set = getExpanded(ws);
+    const root = nk(ws);
+    let cur = dir;
+    while (cur && nk(cur).startsWith(root + '/')) {
+      set.add(cur); paths.push(cur);
+      const up = dirname(cur);
+      if (up === cur) break;
+      cur = up;
+    }
+    localStorage.setItem(`jetide_expanded_${ws}`, JSON.stringify([...set]));
+  } catch {}
+  return paths;
+}
+
+export async function moveNode(
+  srcPath: string, name: string, destDir: string,
+  opts: { updateImports: boolean; updatePackages: boolean },
+): Promise<boolean> {
+  try {
+    // dirty tabs are written first so rewritten imports never overwrite unsaved edits (and vice versa)
+    await ideActions.flushAutoSaves();
+    for (const t of ideStore.get().tabs) if (!t.isReadOnly && tabStore.isModified(t.id)) await ideActions.saveFile(t.id);
+
+    const d = await postJson<{ oldPath: string; newPath: string; updatedFiles?: string[] }>(
+      '/api/fs/move-refactor', { srcPath, destDir, workspace: ideStore.get().workspacePath, ...opts });
+
+    ideActions.handlePathRenamed(d.oldPath, d.newPath);                       // tabs follow the file, cursor + undo stay
+    if (d.updatedFiles?.length) await ideActions.reloadTabsFromDisk(d.updatedFiles);
+    const expanded = expandInTree(ideStore.get().workspacePath, dirname(d.newPath));
+    await ideActions.refreshTree();
+    window.dispatchEvent(new CustomEvent('jetide:expand-paths', { detail: { paths: expanded } }));
+    window.dispatchEvent(new CustomEvent('jetide:git-refresh'));
+    const n = d.updatedFiles?.length ?? 0;
+    ideActions.notify(`✓ Moved ${name} to ${destDir.split(/[\\/]/).filter(Boolean).pop() || destDir} (updated ${n} file${n === 1 ? '' : 's'})`);
+    return true;
+  } catch (e) { fail('Move failed', e); return false; }
 }

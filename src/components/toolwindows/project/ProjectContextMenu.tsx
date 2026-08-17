@@ -13,7 +13,7 @@ import { LSP_LANGS } from '../../../utils/lspLanguages';
 import { dirname } from '../../../utils/paths';
 import { getRevealLabel, revealInFileManager } from '../../../utils/reveal';
 import { effectiveCombo, useKeymapVersion } from '../../../utils/keymap';
-import { copyText, createIn, deleteNode, duplicateNode, pasteInto, relativeTo, renameNode, compareWithClipboard } from './fileActions';
+import { copyText, createIn, deleteNode, duplicateNode, pasteInto, relativeTo, renameNode, compareWithClipboard, requestMove } from './fileActions';
 
 type Item = 'sep' | {
   label: string; shortcut?: string; icon?: React.ReactNode; disabled?: boolean; hidden?: boolean; danger?: boolean;
@@ -90,7 +90,9 @@ export const ProjectContextMenu: React.FC<Props> = ({ target, x, y, onClose, onN
   const prefix = rel ? rel + '/' : '';
   const under = (list: string[] = []) => list.filter((f) => norm(f).startsWith(prefix));
   const changedUnder = isFile ? (rel ? [rel] : []) : [...under(gitStatus?.changes), ...under(gitStatus?.unversioned)];
-  const untrackedUnder = isFile ? (gitState === 'untracked' && rel ? [rel] : []) : under(gitStatus?.unversioned);
+  const untrackedUnder = isFile
+    ? (gitState === 'untracked' && rel ? [rel] : [])
+    : (under(gitStatus?.unversioned).length ? under(gitStatus?.unversioned) : (gitState === 'untracked' && rel ? [rel] : []));
   const bookmarked = isFile && readBookmarks(workspacePath).some((b) => b.filePath === target.path);
 
   // does this file / folder have runnable tests? (backend decides from the real project files)
@@ -165,6 +167,7 @@ export const ProjectContextMenu: React.FC<Props> = ({ target, x, y, onClose, onN
     { label: 'Optimize Imports', icon: <FileCode className={ico} />, shortcut: 'Ctrl+Alt+O', hidden: !hasServer, run: () => withEditor('jetide:optimize-imports') },
     'sep',
     { label: 'Rename…', shortcut: 'Shift+F6', hidden: isRoot, run: () => renameNode(target) },
+    { label: 'Move…', shortcut: 'F6', hidden: isRoot, run: () => { requestMove(target); } },
     { label: 'Duplicate…', shortcut: 'Ctrl+D', hidden: isRoot, run: () => duplicateNode(target) },
     { label: 'Compare with Clipboard', icon: <GitCompare className={ico} />, hidden: !isFile, run: () => compareWithClipboard(target) },
     'sep',
