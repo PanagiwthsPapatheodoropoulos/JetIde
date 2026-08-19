@@ -9,23 +9,11 @@ import { BookmarksWindow } from './components/toolwindows/bookmarks/BookmarksWin
 import { BuildToolsWindow } from './components/toolwindows/buildtools/BuildToolsWindow';
 import { ExtensionsWindow } from './components/toolwindows/extensions/ExtensionsWindow';
 import { TodoWindow } from './components/toolwindows/todo/TodoWindow';
-import { navigateHistory } from './store/navStore';
-import { handleKeymapEvent } from './utils/keymap';
-import { ActiveBottomTab, ActiveToolWindow } from './types/ide';
 import { EditorTabs } from './components/editor/EditorTabs';
 import { MonacoEditor } from './components/editor/MonacoEditor';
 import { BottomToolWindow } from './components/bottombar/BottomToolWindow';
 import { StatusBar } from './components/statusbar/StatusBar';
-const SearchEverywhereModal = React.lazy(() => import('./components/search/SearchEverywhereModal').then((m) => ({ default: m.SearchEverywhereModal })));
-const FindInFilesModal = React.lazy(() => import('./components/search/FindInFilesModal').then((m) => ({ default: m.FindInFilesModal })));
-const PushModal = React.lazy(() => import('./components/modals/GitDialogs').then((m) => ({ default: m.PushModal })));
-const RollbackModal = React.lazy(() => import('./components/modals/RollbackModal').then((m) => ({ default: m.RollbackModal })));
-const LocalHistoryModal = React.lazy(() => import('./components/modals/LocalHistoryModal').then((m) => ({ default: m.LocalHistoryModal })));
-const CompareBranchesModal = React.lazy(() => import('./components/modals/CompareBranchesModal').then((m) => ({ default: m.CompareBranchesModal })));
-const InteractiveRebaseModal = React.lazy(() => import('./components/modals/InteractiveRebaseModal').then((m) => ({ default: m.InteractiveRebaseModal })));
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { debugClient } from './utils/debugClient';
-import { debugStore } from './store/debugStore';
 import { ToastHost } from './components/common/ToastHost';
 import { FirstRunCheck } from './components/modals/FirstRunCheck';
 import { GitPromptDialog } from './components/modals/GitPromptDialog';
@@ -33,6 +21,17 @@ import { OpenFolderModal } from './components/modals/OpenFolderModal';
 import { tabStore } from './store/tabStore';
 import { DiffViewerModal } from './components/editor/DiffViewerModal';
 import { TextDiffModal, CompareRequest } from './components/editor/TextDiffModal';
+import { lazyWithRetry } from './app/lazyWithRetry';
+import { useLeftDrawerResize } from './app/useLeftDrawerResize';
+import { useAppShortcuts } from './app/useAppShortcuts';
+
+const SearchEverywhereModal = lazyWithRetry(() => import('./components/search/SearchEverywhereModal').then((m) => ({ default: m.SearchEverywhereModal })));
+const FindInFilesModal = lazyWithRetry(() => import('./components/search/FindInFilesModal').then((m) => ({ default: m.FindInFilesModal })));
+const PushModal = lazyWithRetry(() => import('./components/modals/GitDialogs').then((m) => ({ default: m.PushModal })));
+const RollbackModal = lazyWithRetry(() => import('./components/modals/RollbackModal').then((m) => ({ default: m.RollbackModal })));
+const LocalHistoryModal = lazyWithRetry(() => import('./components/modals/LocalHistoryModal').then((m) => ({ default: m.LocalHistoryModal })));
+const CompareBranchesModal = lazyWithRetry(() => import('./components/modals/CompareBranchesModal').then((m) => ({ default: m.CompareBranchesModal })));
+const InteractiveRebaseModal = lazyWithRetry(() => import('./components/modals/InteractiveRebaseModal').then((m) => ({ default: m.InteractiveRebaseModal })));
 
 const IDEShell: React.FC = () => {
   const {
@@ -59,6 +58,8 @@ const IDEShell: React.FC = () => {
     tabs,
     workspacePath,
     flushAutoSaves,
+    refreshTree,
+    refreshGit,
     stopRun,
     pushNow,
     gitStatus,
@@ -67,11 +68,19 @@ const IDEShell: React.FC = () => {
   } = useIDE();
 
   const [pushOpen, setPushOpen] = useState(false);
+  useEffect(() => {
+    sessionStorage.removeItem('jetide_chunk_reloaded');
+  }, []);
   const [openFolderOpen, setOpenFolderOpen] = useState(false);
+  const [openFolderMode, setOpenFolderMode] = useState<'folder' | 'file'>('folder');
   const [diffReq, setDiffReq] = useState<{ file: string; ref: string } | null>(null);
   const [compareReq, setCompareReq] = useState<CompareRequest | null>(null);
   useEffect(() => {
-    const openFolder = () => setOpenFolderOpen(true);
+    const openFolder = (e: Event) => {
+      const m = (e as CustomEvent)?.detail?.mode;
+      setOpenFolderMode(m === 'file' ? 'file' : 'folder');
+      setOpenFolderOpen(true);
+    };
     const showDiff = (e: Event) => {
       const d = (e as CustomEvent).detail;
       if (typeof d?.file === 'string') setDiffReq({ file: d.file, ref: d.ref || 'HEAD' });
@@ -121,7 +130,6 @@ const IDEShell: React.FC = () => {
     return () => window.removeEventListener('jetide:open-push', open);
   }, []);
 
-
   // Electron asks the renderer before closing a window: flush autosaves, confirm only if something is still unsaved
   const closeCtx = React.useRef({ tabs, flushAutoSaves });
   closeCtx.current = { tabs, flushAutoSaves };
@@ -143,55 +151,7 @@ const IDEShell: React.FC = () => {
   const [findInFilesQuery, setFindInFilesQuery] = useState('');
   const [findInFilesScope, setFindInFilesScope] = useState<string | null>(null);
 
-  const [leftDrawerWidth, setLeftDrawerWidth] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('jetide_left_drawer_width');
-      if (saved) {
-        const val = parseInt(saved, 10);
-        if (!isNaN(val) && val >= 140) return val;
-      }
-    } catch {}
-    return 280;
-  });
-
-  const isLeftDraggingRef = React.useRef(false);
-
-  const startLeftResize = (e: React.MouseEvent) => {
-    e.preventDefault();
-    isLeftDraggingRef.current = true;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-
-    const handleMouseMove = (moveEvent: MouseEvent) => {
-      if (!isLeftDraggingRef.current) return;
-      const minWidth = 140;
-      const maxWidth = Math.floor(window.innerWidth * 0.75);
-      const stripeWidth = document.querySelector('aside')?.getBoundingClientRect().width ?? 40;
-      const newWidth = Math.max(minWidth, Math.min(maxWidth, moveEvent.clientX - stripeWidth));
-      // NOTE: no manual window "resize" dispatch here. Monaco runs with
-      // `automaticLayout: true` (ResizeObserver on the container), so dispatching a
-      // resize event on every mousemove only forced extra layout work.
-      setLeftDrawerWidth(newWidth);
-    };
-
-    const handleMouseUp = () => {
-      isLeftDraggingRef.current = false;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-      setLeftDrawerWidth((w) => {
-        try {
-          localStorage.setItem('jetide_left_drawer_width', String(w));
-        } catch {}
-        return w;
-      });
-      window.dispatchEvent(new Event('resize'));
-    };
-
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-  };
+  const { leftDrawerWidth, startLeftResize } = useLeftDrawerResize();
 
   useEffect(() => {
     const handleOpenFindInFiles = (e: any) => {
