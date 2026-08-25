@@ -193,11 +193,15 @@ const IDEShell: React.FC = () => {
     saveFile,
     newScratch,
     activeTabId,
-    activeTab?.path,
+    activeTab,
+    tabs,
     workspacePath,
     flushAutoSaves,
-    stopRun
-  ]);
+    refreshTree,
+    refreshGit,
+    stopRun,
+    openRollbackModal,
+  });
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-jb-bg text-jb-text font-sans">
@@ -258,9 +262,9 @@ const IDEShell: React.FC = () => {
       <ToastHost />
       <FirstRunCheck />
       <GitPromptDialog />
-      <OpenFolderModal isOpen={openFolderOpen} onClose={() => setOpenFolderOpen(false)} />
-      <DiffViewerModal isOpen={!!diffReq} onClose={() => setDiffReq(null)} filePath={diffReq?.file ?? null} refName={diffReq?.ref ?? 'HEAD'} />
-      <TextDiffModal isOpen={!!compareReq} onClose={() => setCompareReq(null)} request={compareReq} />
+      {openFolderOpen && <OpenFolderModal isOpen mode={openFolderMode} onClose={() => setOpenFolderOpen(false)} />}
+      {diffReq && <DiffViewerModal isOpen onClose={() => setDiffReq(null)} filePath={diffReq.file} refName={diffReq.ref || 'HEAD'} />}
+      {compareReq && <TextDiffModal isOpen onClose={() => setCompareReq(null)} request={compareReq} />}
 
       {/* 4. SEARCH EVERYWHERE MODAL (Double-Shift) */}
       <React.Suspense fallback={null}>
