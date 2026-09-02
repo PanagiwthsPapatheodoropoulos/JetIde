@@ -250,234 +250,6 @@ export const IDEProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return null;
   }, []);
 
-  // The workspace watcher: refresh the tree / git status and reload CLEAN open tabs that changed on disk
-  useEffect(() => {
-    if (!workspacePath) return;
-    let t: any;
-    const root = normPath(workspacePath).replace(/\/+$/, '') + '/';
-    const on = (e: Event) => {
-      const d = (e as CustomEvent).detail || {};
-      const changes: Array<{ path: string; type: number }> = Array.isArray(d.changes) ? d.changes : [];
-      if (changes.some((c) => c.path.endsWith('.gitignore'))) {
-        void refreshTree();
-        void refreshGit();
-        return;
-      }
-      const mine = changes.filter((c) => (normPath(c.path) + '/').startsWith(root));
-      if (!mine.length && !d.repo) return;                      // another window's project
-      clearTimeout(t);
-      t = setTimeout(() => {
-        void refreshTree();
-        void refreshGit({ statusOnly: true });
-        const changed = new Set(mine.filter((c) => c.type !== 3).map((c) => normPath(c.path)));
-        const clean = tabsRef.current
-          .filter((tb) => changed.has(normPath(tb.path)) && !tabStore.isModified(tb.id) && !autoSaveTimers.current.has(tb.id))
-          .map((tb) => tb.path);
-        if (clean.length) void reloadTabsFromDisk(clean);
-      }, 400);
-    };
-    window.addEventListener('jetide:fs-change', on);
-    return () => { clearTimeout(t); window.removeEventListener('jetide:fs-change', on); };
-  }, [workspacePath, refreshTree, refreshGit]);
-
-  // Background fetch every 5 minutes so the ahead/behind badges stay true. Never prompts for credentials.
-  const hasUpstream = !!gitStatus?.upstream;
-  useEffect(() => {
-    if (!workspacePath || !gitStatus?.isGit || !hasUpstream) return;
-    const id = setInterval(() => {
-      if (document.hidden) return;
-      fetch(`/api/git/fetch?path=${encodeURIComponent(workspacePath)}&background=1`)
-        .then(() => refreshGit({ statusOnly: true }))
-        .catch(() => {});
-    }, 5 * 60_000);
-    return () => clearInterval(id);
-  }, [workspacePath, gitStatus?.isGit, hasUpstream, refreshGit]);
-
-  // Closing the window with unsaved edits (browser only: Electron's close is handled by its main process)
-  useEffect(() => {
-    if ((window as any).electronAPI) return;
-    const onUnload = (e: BeforeUnloadEvent) => {
-      if (tabsRef.current.some((t) => !t.isReadOnly && tabStore.isModified(t.id))) { e.preventDefault(); e.returnValue = ''; }
-    };
-    window.addEventListener('beforeunload', onUnload);
-    return () => window.removeEventListener('beforeunload', onUnload);
-  }, []);
-
-  /** Runs a git request, shows the toast and returns true on success. The body is read ONCE here; callers never touch the Response. */
-  const gitRun = async (label: string, request: () => Promise<Response>, okMsg: string, opts: { repoChanged?: boolean } = {}): Promise<boolean> => {
-    setGitNotification(label);
-    let ok = false;
-    const op = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-    gitProgress.start(op);
-    try {
-      setCurrentOp(op);                 // the fetch wrapper reads it synchronously and sends it as X-JetIDE-Op
-      const pending = request();
-      takeCurrentOp();                  // a request that made no /api call must not leak its id into the next one
-      const res = await pending;
-      const raw = await res.text();
-      let data: any;
-      try { data = JSON.parse(raw); } catch { data = { success: false, output: res.ok ? raw : `HTTP ${res.status}` }; }
-      const lines = String(data.output || data.error || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
-      let last = lines.pop() || '';
-      if (/^Hint:/.test(last) && lines.length) last = `${lines.pop()} \u2014 ${last}`;   // "<error> - Hint: <what to do>"
-      ok = data.success !== false;
-      flash(ok ? (last || okMsg) : `✗ ${last || 'Git command failed'}`);
-      await refreshGit();
-      if (opts.repoChanged) notifyRepoChanged();       // a conflicted merge / rebase also rewrites files on disk
-    } catch (e: any) {
-      flash(`✗ ${e.message}`);
-    } finally {
-      gitProgress.clear();
-    }
-    return ok;
-  };
-  const gitAction = async (...a: Parameters<typeof gitRun>): Promise<void> => { await gitRun(...a); };
-
-  const pull = () => gitAction('Pulling...', () => fetch(`/api/git/pull?path=${encodeURIComponent(workspacePath)}`), 'Pulled', { repoChanged: true });
-  const push = requestPush;
-  const pushNow = (o: { repo?: string; remote?: string; branch?: string; force?: boolean; tags?: '' | 'all' | 'current' | boolean; hooks?: boolean } = {}) => {
-    const q = new URLSearchParams({ path: o.repo || workspacePath });
-    if (o.remote) q.set('remote', o.remote);
-    if (o.branch) q.set('branch', o.branch);
-    if (o.force) q.set('force', '1');
-    if (o.tags) q.set('tags', o.tags === true ? 'current' : o.tags);
-    if (o.hooks === false) q.set('hooks', '0');
-    const name = o.repo ? (o.repo.split(/[\\/]/).filter(Boolean).pop() || '') : '';
-    return gitAction(`Pushing${name ? ' ' + name : ''}...`, () => fetch(`/api/git/push?${q.toString()}`), `Pushed${name ? ' ' + name : ''}`);
-  };
-  const commitChanges = async (message: string, amend = false, files?: string[]): Promise<boolean> => {
-    await flushAutoSaves();
-    return gitRun('Committing...', () => fetch('/api/git/commit', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath, message, amend, files: files ?? [] }),
-    }), 'Committed', { repoChanged: true });
-  };
-  const checkoutBranch = (branch: string) =>
-    gitAction(`Checking out ${branch}...`, () => fetch('/api/git/checkout', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath, branch }),
-    }), `Switched to ${branch}`, { repoChanged: true });
-  const createBranch = (branchName: string) =>
-    gitAction(`Creating branch ${branchName}...`, () => fetch('/api/git/create-branch', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath, branchName, checkout: true }),
-    }), `Created & checked out ${branchName}`, { repoChanged: true });
-  const deleteBranch = (branchName: string, force = false) =>
-    gitAction(`Deleting branch ${branchName}...`, () => fetch('/api/git/delete-branch', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath, branchName, force }),
-    }), `Deleted ${branchName}`);
-  const checkoutRemoteBranch = (remoteBranch: string) =>
-    gitAction(`Checking out ${remoteBranch}...`, () => fetch('/api/git/checkout', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath, branch: remoteBranch, createFromRemote: true }),
-    }), `Switched to ${remoteBranch}`, { repoChanged: true });
-  const setTabLanguage = (tabId: string, language: string) => {
-    setTabs(prev => prev.map(t => (t.id === tabId ? { ...t, language } : t)));
-  };
-  const mergeBranch = (targetBranch: string) =>
-    gitAction(`Merging ${targetBranch}...`, () => fetch('/api/git/merge', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath, targetBranch }),
-    }), `Merged ${targetBranch}`, { repoChanged: true });
-  const initGitRepo = () =>
-    gitAction('Initializing Git repository...', () => fetch('/api/git/init', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath }),
-    }), 'Git repository initialized', { repoChanged: true });
-  const addToVcs = (filePaths: string | string[]) => {
-    const files = Array.isArray(filePaths) ? filePaths : [filePaths];
-    return gitAction(`Adding ${files.length} file(s)...`, () => fetch('/api/git/add', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath, files }),
-    }), `Added ${files.length} file(s) to VCS`);
-  };
-
-  const rollbackFiles = async (filePaths: string[], deleteLocalCopies = false): Promise<boolean> => {
-    if (!filePaths || filePaths.length === 0) return true;
-    await flushAutoSaves();
-    const ok = await gitRun(`Rolling back ${filePaths.length} file(s)...`, () => fetch('/api/git/rollback', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repoPath: workspacePath, files: filePaths, deleteLocalCopies }),
-    }), `Rolled back ${filePaths.length} file(s)`, { repoChanged: true });
-    const root = gitStatus?.repoPath || workspacePath;
-    await reloadTabsFromDisk(filePaths.map((p) => (isAbsolute(p) ? p : joinPath(root, p))));
-    // tabs of files the rollback deleted (new files) would otherwise stay open and autosave would recreate them
-    try {
-      const m = await (await fetch('/api/fs/mtimes', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: tabsRef.current.map((t) => t.path) }),
-      })).json();
-      const gone = tabsRef.current.filter((t) => m.mtimes?.[t.path] === null).map((t) => t.id);
-      if (gone.length) closeTabs(gone);
-    } catch {}
-    await refreshTree();
-    await refreshGit();
-    return ok;
-  };
-
-  // Universal Run Execution
-  const executeRun = async (targetFilePathOrConfig?: string | RunConfig) => {
-    await flushAutoSaves();            // the process reads the file from disk: write pending edits first
-
-    // Compound configuration: start every member (the first one replaces the running processes, the rest are appended)
-    const compoundTarget = typeof targetFilePathOrConfig === 'object' ? targetFilePathOrConfig
-      : targetFilePathOrConfig === undefined ? selectedRunConfig : null;
-    if (compoundTarget?.compound) {
-      const parts = compoundTarget.compound
-        .map((n) => availableRunConfigs.find((c) => c.name === n))
-        .filter((c): c is RunConfig => !!c && !c.compound);
-      if (!parts.length) { flash('✗ This compound configuration has no configurations selected'); return; }
-      for (let i = 0; i < parts.length; i++) {
-        await fetch('/api/run/execute', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ config: parts[i], cwd: parts[i].cwd || workspacePath, append: i > 0 }),
-        }).catch(() => {});
-      }
-      return;
-    }
-
-    let payload: any = {};
-    if (typeof targetFilePathOrConfig === 'string') {
-      payload = { filePath: targetFilePathOrConfig, cwd: workspacePath };
-    } else if (targetFilePathOrConfig && typeof targetFilePathOrConfig === 'object' && (targetFilePathOrConfig as RunConfig).command) {
-      payload = { config: targetFilePathOrConfig, cwd: (targetFilePathOrConfig as RunConfig).cwd || workspacePath };
-    } else if (selectedRunConfig) {
-      payload = { config: selectedRunConfig, cwd: selectedRunConfig.cwd || workspacePath };
-    } else if (activeTab?.path) {
-      payload = { filePath: activeTab.path, cwd: workspacePath };
-    } else {
-      setGitNotification('No run configuration or active file to run');
-      setTimeout(() => setGitNotification(null), 3000);
-      return;
-    }
-
-    try {
-      await fetch('/api/run/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-    } catch (e: any) {
-      console.error('Run execution error', e);
-    }
-  };
-
-  // Stop Run
-  const stopRun = async () => {
-    try {
-      await fetch('/api/run/stop', { method: 'POST' });
-    } catch (e) {
-      console.error('Failed to stop run', e);
-    }
-  };
-
-  const clearRunOutput = () => {
-    setRunState(prev => ({ ...prev, output: [] }));
-  };
-
   return (
     <IDEContext.Provider
       value={{
@@ -490,67 +262,74 @@ export const IDEProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tabs,
         activeTabId,
         activeTab,
-        openFile,
-        closeTab,
-        closeTabs,
-        reopenClosedTab,
-        newScratch,
-        flushAutoSaves,
-        handlePathRenamed,
-        reloadTabsFromDisk,
-        deleteFileAndTabs,
-        saveFile,
-        updateTabContent,
+        openFile: tabOps.openFile,
+        closeTab: tabOps.closeTab,
+        closeTabs: tabOps.closeTabs,
+        reopenClosedTab: tabOps.reopenClosedTab,
+        newScratch: tabOps.newScratch,
+        flushAutoSaves: tabOps.flushAutoSaves,
+        handlePathRenamed: tabOps.handlePathRenamed,
+        reloadTabsFromDisk: tabOps.reloadTabsFromDisk,
+        deleteFileAndTabs: tabOps.deleteFileAndTabs,
+        saveFile: tabOps.saveFile,
+        updateTabContent: tabOps.updateTabContent,
         activeToolWindow,
         setActiveToolWindow,
+        activeRightToolWindow,
+        setActiveRightToolWindow,
+        toggleRightToolWindow,
         bottomWindowOpen,
         setBottomWindowOpen,
         activeBottomTab,
         setActiveBottomTab,
         searchEverywhereOpen,
         setSearchEverywhereOpen,
-        gitStatus,
-        gitBranches,
-        gitCommits,
-        refreshGit,
-        getGitFileStatus,
-        addToVcs,
-        rollbackFiles,
+        gitStatus: gitOps.gitStatus,
+        gitBranches: gitOps.gitBranches,
+        gitCommits: gitOps.gitCommits,
+        refreshGit: gitOps.refreshGit,
+        getGitFileStatus: gitOps.getGitFileStatus,
+        addToVcs: gitOps.addToVcs,
+        rollbackFiles: gitOps.rollbackFiles,
         rollbackModalOpen,
         rollbackInitialFiles,
         openRollbackModal,
         closeRollbackModal,
-        pull,
-        push,
-        pushNow,
-        commitChanges,
-        checkoutBranch,
-        checkoutRemoteBranch,
-        createBranch,
-        deleteBranch,
-        mergeBranch,
+        pull: gitOps.pull,
+        push: gitOps.push,
+        pushNow: gitOps.pushNow,
+        commitChanges: gitOps.commitChanges,
+        checkoutBranch: gitOps.checkoutBranch,
+        checkoutRemoteBranch: gitOps.checkoutRemoteBranch,
+        createBranch: gitOps.createBranch,
+        deleteBranch: gitOps.deleteBranch,
+        mergeBranch: gitOps.mergeBranch,
         // kept for backward compatibility; components should use useToast() / useNotificationState()
         get gitNotification() { return notificationStore.get().toast; },
-        initGitRepo,
-        runGit: gitAction,
+        initGitRepo: gitOps.initGitRepo,
+        runGit: gitOps.gitAction,
         notify: flash,
         get notifications() { return notificationStore.get().history; },
         clearNotifications: notificationStore.clearHistory,
-        setTabLanguage,
-        setTabEncoding,
-        isSplit,
-        splitTabId,
-        splitTab,
-        toggleSplitView,
-        closeSplitView,
-        setSplitTabId,
-        executeRun,
-        stopRun,
-        clearRunOutput,
-        availableRunConfigs,
-        selectedRunConfig,
-        setSelectedRunConfig,
-        refreshRunConfigs,
+        setTabLanguage: tabOps.setTabLanguage,
+        setTabEncoding: tabOps.setTabEncoding,
+        isSplit: split.isSplit,
+        splitTabId: split.splitTabId,
+        splitTab: split.splitTab,
+        splitLayout: split.splitLayout,
+        extraSplitTabIds: split.extraSplitTabIds,
+        openSplit: split.openSplit,
+        setExtraSplitTabId: split.setExtraSplitTabId,
+        toggleSplitView: split.toggleSplitView,
+        closeSplitView: split.closeSplitView,
+        setSplitTabId: split.setSplitTabId,
+        executeRun: runner.executeRun,
+        stopRun: runner.stopRun,
+        clearRunOutput: runner.clearRunOutput,
+        availableRunConfigs: runner.availableRunConfigs,
+        selectedRunConfig: runner.selectedRunConfig,
+        setSelectedRunConfig: runner.setSelectedRunConfig,
+        refreshRunConfigs: runner.refreshRunConfigs,
         setCursorPosition: cursorStore.set,
       }}
     >
