@@ -398,3 +398,196 @@ export function useTabOperations(deps: UseTabOperationsDeps) {
   const closeTab = (tabId: string) => closeTabs([tabId]);
 
   const reopenClosedTab = async () => {
+    while (closedTabsRef.current.length > 0) {
+      const lastPath = closedTabsRef.current.pop();
+      if (!lastPath) continue;
+      if (!tabsRef.current.some((t) => t.path === lastPath)) {
+        const name = lastPath.split(/[\\/]/).pop() || lastPath;
+        await openFile(lastPath, name);
+        return;
+      }
+    }
+  };
+
+  const newScratch = async () => {
+    try {
+      const res = await fetch('/api/fs/scratch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ext: '.txt' }),
+      });
+      const d = await res.json();
+      if (d?.success && d.path) {
+        await openFile(d.path, d.name || 'scratch.txt');
+      }
+    } catch {}
+  };
+
+  /** File/folder renamed on disk: re-point open tabs so autosave never recreates the old path. */
+  const handlePathRenamed = (oldPath: string, newPath: string) => {
+    const o = normPath(oldPath);
+    const remap = (id: string) => {
+      const p = normPath(id);
+      return p === o || p.startsWith(o + '/') ? newPath + id.slice(oldPath.length) : id;
+    };
+    for (const t of tabsRef.current) {
+      const np = remap(t.path);
+      if (np !== t.path) tabStore.rename(t.id, np);
+    }
+    setTabs(prev => prev.map(t => {
+      const np = remap(t.path);
+      return np === t.path ? t : { ...t, id: np, path: np, name: np.split(/[\\/]/).pop() || t.name };
+    }));
+    setActiveTabId(cur => (cur ? remap(cur) : cur));
+    setSplitTabIdState(cur => (cur ? remap(cur) : cur));
+    setExtraSplitTabIds(prev => prev.map(x => (x ? remap(x) : x)));
+  };
+
+  /** 'reload' = the file is really in this encoding (re-decode it); 'convert' = rewrite the file in this encoding. */
+  const setTabEncoding = async (tabId: string, encoding: string, mode: 'reload' | 'convert') => {
+    const tab = tabsRef.current.find((t) => t.id === tabId);
+    if (!tab || tab.isReadOnly) return;
+    if (mode === 'convert') {
+      await flushAutoSaves([tabId]);
+      const ok = await confirmDialog({
+        title: 'Convert Encoding',
+        message: `Convert '${tab.name}' to ${encoding} and save it now?`,
+        okText: 'Convert & Save',
+      });
+      if (!ok) return;
+      const content = tabStore.getContent(tabId);
+      const r = await safeWrite(tab.path, content, true, { encoding, bom: tab.bom });
+      if (r === 'ok') {
+        tabStore.markSavedIf(tabId, content);
+        setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, encoding } : t)));
+        flash(`Saved '${tab.name}' as ${encoding}`);
+      } else flash(`✗ Could not save as ${encoding} (some characters may not be representable)`);
+      return;
+    }
+    if (tabStore.isModified(tabId)) {
+      const ok = await confirmDialog({
+        title: 'Discard Edits',
+        message: 'Discard unsaved edits and reload the file from disk with this encoding?',
+        okText: 'Discard & Reload',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      const d = await (await fetch(`/api/fs/read?path=${encodeURIComponent(tab.path)}&encoding=${encodeURIComponent(encoding)}`)).json();
+      if (!d.success) { flash(`✗ ${d.error || 'Cannot reload with this encoding'}`); return; }
+      noteMtime(tab.path, d.mtimeMs);
+      const timer = autoSaveTimers.current.get(tabId);
+      if (timer) { clearTimeout(timer); autoSaveTimers.current.delete(tabId); }
+      tabStore.setContent(tabId, d.content, false);
+      window.dispatchEvent(new CustomEvent('jetide:reload-tab', { detail: { path: tab.path, content: d.content } }));
+      setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, encoding: d.encoding, bom: d.bom } : t)));
+    } catch (e: any) { flash(`✗ ${e.message}`); }
+  };
+
+  // Permanently delete file or directory and immediately close any open tabs
+  const deleteFileAndTabs = async (targetPath: string) => {
+    if (!targetPath) return;
+    try {
+      const normTarget = normPath(targetPath);
+      for (const t of tabsRef.current) {
+        const p = normPath(t.path);
+        if (p === normTarget || p.startsWith(normTarget + '/')) {
+          const timer = autoSaveTimers.current.get(t.id);
+          if (timer) clearTimeout(timer);
+          autoSaveTimers.current.delete(t.id);
+        }
+      }
+      const res = await fetch('/api/fs/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetPath }),
+      });
+      const del = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
+      if (!del.success) { flash(`✗ ${del.error || 'Delete failed'}`); return; }     // nothing was deleted: keep the tabs
+
+      const inTarget = (id: string) => { const p = normPath(id); return p === normTarget || p.startsWith(normTarget + '/'); };
+      const doomed = tabsRef.current.filter((t) => inTarget(t.path)).map((t) => t.id);
+      tabStore.remove(doomed);
+      const remaining = tabsRef.current.filter((t) => !inTarget(t.path));
+      setTabs(remaining);
+      setActiveTabId((cur) => (cur && !inTarget(cur) ? cur : remaining.at(-1)?.id ?? null));
+      if (depsRef.current.splitTabId && inTarget(depsRef.current.splitTabId)) { setSplitTabIdState(null); setIsSplit(false); }
+      for (const t of tabsRef.current) if (inTarget(t.path)) {
+        fetch('/api/lsp/close', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filePath: t.path }) }).catch(() => {});
+      }
+
+      await depsRef.current.refreshTree();
+      await depsRef.current.getGitOps().refreshGit();
+    } catch (e) {
+      console.error('Failed to delete file and tabs', e);
+    }
+  };
+
+  // Update Buffer Content (with debounced 800ms auto-save)
+  const updateTabContent = (tabId: string, content: string) => {
+    // Ignores the echo of a programmatic setValue (disk reload / EOL switch), which used to mark the tab dirty and re-save it.
+    if (tabStore.getContent(tabId) === content) return;
+    tabStore.setContent(tabId, content, true);
+
+    const existingTimer = autoSaveTimers.current.get(tabId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+
+    if (conflictTabs.current.has(tabId)) return;               // paused until the user resolves it with Ctrl+S
+
+    // A dev server (Vite/PostCSS) compiles every save: don't write a lone "@" or unbalanced braces to disk yet.
+    const tabLang = tabsRef.current.find(t => t.id === tabId)?.language;
+    const half = (tabLang === 'css' || tabLang === 'scss' || tabLang === 'less') &&
+      (/^\s*@[\w-]*\s*$/m.test(content) || (content.match(/\{/g)?.length ?? 0) !== (content.match(/\}/g)?.length ?? 0));
+    const auto = readAutoSave();
+    if (auto.mode !== 'afterDelay') return;                    // 'off' / 'onFocusLoss': Ctrl+S or window blur saves
+    const saveDelay = half ? Math.max(4000, auto.delay) : auto.delay;
+
+    const timer = setTimeout(async () => {
+      autoSaveTimers.current.delete(tabId);
+      const currentTab = tabsRef.current.find(t => t.id === tabId);
+      if (!currentTab) return;               // tab closed / deleted / renamed meanwhile - never recreate the file
+      try {
+        if (await writeTab(currentTab, content)) tabStore.markSavedIf(tabId, content);   // only clears the dirty dot if nothing was typed during the write
+        // Automatically sync Git status on auto-save (debounced)
+        depsRef.current.getGitOps().debouncedRefreshGitStatus();
+      } catch (e) {
+        console.error('Auto-save error', e);
+      }
+    }, saveDelay);
+
+    autoSaveTimers.current.set(tabId, timer);
+  };
+
+  useEffect(() => {
+    const onBlur = () => {
+      if (readAutoSave().mode !== 'onFocusLoss') return;
+      for (const t of tabsRef.current) if (!t.isReadOnly && tabStore.isModified(t.id)) void saveFileRef.current(t.id);
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [workspacePath]);
+
+  const setTabLanguage = (tabId: string, language: string) => {
+    setTabs(prev => prev.map(t => (t.id === tabId ? { ...t, language } : t)));
+  };
+
+  return {
+    openFile,
+    openFileRef,
+    closeTab,
+    closeTabs,
+    reopenClosedTab,
+    newScratch,
+    flushAutoSaves,
+    handlePathRenamed,
+    reloadTabsFromDisk,
+    setTabEncoding,
+    deleteFileAndTabs,
+    saveFile,
+    updateTabContent,
+    setTabLanguage,
+  };
+}
