@@ -23,8 +23,8 @@ async function boot() {
   installBackendWatchdog();
   installErrorReporting();
   initTheme();                      // instant, from the local cache (no flash)
-  await hydrateStore();             // ~/.jetide/settings.json -> localStorage, before anything reads it
-  await loadLspLanguages();         // the ONE language list lives on the backend
+  try { await hydrateStore(); } catch (e) { console.error('settings hydrate failed', e); }
+  try { await loadLspLanguages(); } catch (e) { console.error('language list failed', e); }
   initTheme();                      // re-apply with the synced theme
   void initExtensions();
   installA11y();
