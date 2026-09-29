@@ -398,3 +398,114 @@ function optimizeImportsRaw(code: string, language: string): string {
         }
       }
 
+      if (!keptDefault && keptNamed.length === 0) {
+        continue;
+      }
+
+      let rebuilt = 'import ';
+      if (keptDefault && keptNamed.length > 0) {
+        rebuilt += `${keptDefault}, { ${keptNamed.join(', ')} } from '${source}';`;
+      } else if (keptDefault) {
+        rebuilt += `${keptDefault} from '${source}';`;
+      } else {
+        rebuilt += `{ ${keptNamed.join(', ')} } from '${source}';`;
+      }
+      keptImports.push(rebuilt);
+    }
+
+    const isRelative = (stmt: string) => /from\s+['"]\.\.?\//.test(stmt) || /import\s+['"]\.\.?\//.test(stmt);
+    const thirdParty = keptImports.filter(s => !isRelative(s)).sort();
+    const relative = keptImports.filter(s => isRelative(s)).sort();
+
+    const sections: string[] = [];
+    if (thirdParty.length) sections.push(thirdParty.join('\n'));
+    if (relative.length) sections.push(relative.join('\n'));
+
+    const formattedImports = sections.join('\n\n');
+
+    let firstNonEmpty = 0;
+    while (firstNonEmpty < nonImportLines.length && nonImportLines[firstNonEmpty].trim() === '') {
+      firstNonEmpty++;
+    }
+    const cleanBody = nonImportLines.slice(firstNonEmpty).join('\n');
+
+    return (formattedImports ? formattedImports + '\n\n' : '') + cleanBody;
+  }
+
+  // 3. PYTHON
+  if (language === 'python') {
+    const lines = code.split('\n');
+    const importLines: string[] = [];
+    const nonImportLines: string[] = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      // top-level, single-line, comment-free imports only; anything indented / parenthesised / continued stays untouched
+      if (line === trimmed && /^(?:import\s+[a-zA-Z0-9_.]+|from\s+[a-zA-Z0-9_.]+\s+import\s+)/.test(trimmed) && !/[(\\]\s*$/.test(trimmed) && !trimmed.includes('#')) {
+        importLines.push(trimmed);
+      } else {
+        nonImportLines.push(line);
+      }
+    }
+
+    if (importLines.length === 0) return code;
+
+    const body = nonImportLines.join('\n');
+    const keptImports: string[] = [];
+
+    for (const imp of importLines) {
+      if (/^from\s+([a-zA-Z0-9_.]+)\s+import\s+(.+)$/.test(imp)) {
+        const match = imp.match(/^from\s+([a-zA-Z0-9_.]+)\s+import\s+(.+)$/);
+        if (!match) continue;
+        const mod = match[1];
+        const rawNames = match[2];
+        if (rawNames.trim() === '*') {
+          keptImports.push(imp);
+          continue;
+        }
+        const names = rawNames.split(',').map(n => n.trim()).filter(Boolean);
+        const usedNames: string[] = [];
+        for (const n of names) {
+          const aliasMatch = n.match(/([a-zA-Z0-9_]+)\s+as\s+([a-zA-Z0-9_]+)/);
+          const checkSymbol = aliasMatch ? aliasMatch[2] : n;
+          if (new RegExp(`\\b${escapeRegex(checkSymbol)}\\b`).test(body)) {
+            usedNames.push(n);
+          }
+        }
+        if (usedNames.length > 0) {
+          keptImports.push(`from ${mod} import ${usedNames.join(', ')}`);
+        }
+      } else if (/^import\s+([a-zA-Z0-9_.]+(?:\s+as\s+([a-zA-Z0-9_]+))?)/.test(imp)) {
+        const match = imp.match(/^import\s+([a-zA-Z0-9_.]+(?:\s+as\s+([a-zA-Z0-9_]+))?)/);
+        if (!match) continue;
+        const checkSymbol = match[2] || match[1].split('.')[0];
+        if (new RegExp(`\\b${escapeRegex(checkSymbol)}\\b`).test(body)) {
+          keptImports.push(imp);
+        }
+      } else {
+        keptImports.push(imp);
+      }
+    }
+
+    const isLocal = (s: string) => s.includes('from .') || s.startsWith('import .');
+    const standardOrThird = keptImports.filter(s => !isLocal(s)).sort();
+    const local = keptImports.filter(s => isLocal(s)).sort();
+
+    const sections: string[] = [];
+    if (standardOrThird.length) sections.push(standardOrThird.join('\n'));
+    if (local.length) sections.push(local.join('\n'));
+
+    const formattedImports = sections.join('\n');
+
+    let firstBodyIdx = 0;
+    while (firstBodyIdx < nonImportLines.length && nonImportLines[firstBodyIdx].trim() === '') {
+      firstBodyIdx++;
+    }
+    const cleanBody = nonImportLines.slice(firstBodyIdx).join('\n');
+
+    return (formattedImports ? formattedImports + '\n\n' : '') + cleanBody;
+  }
+
+  return code;
+}
