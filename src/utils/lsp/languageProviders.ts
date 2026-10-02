@@ -398,3 +398,101 @@ export function registerLanguageFeatureProviders(monaco: typeof Monaco): void {
                 startColumn: r.column,
                 endLineNumber: r.line,
                 endColumn: r.column + wordInfo.word.length,
+              },
+            }));
+          }
+        } catch {}
+        return [];
+      },
+    });
+
+    // ─── Signature Help Provider (Parameter Hints) ───────────────────────────
+    monaco.languages.registerSignatureHelpProvider(lang, {
+      signatureHelpTriggerCharacters: ['(', ',', '<'],
+      signatureHelpRetriggerCharacters: [',', ' ', '(', ')', '=', '>'],
+      async provideSignatureHelp(model, position) {
+        try {
+          const data = await lspPost('/api/lsp/signature', model, {
+            word: model.getWordAtPosition(position)?.word || '',
+            line: position.lineNumber,
+            column: position.column,
+            filePath: model.uri.fsPath || model.uri.path,
+            workspacePath: getGlobalWorkspacePath(),
+            language: lang,
+          });
+          if (data.success && data.found && Array.isArray(data.signatures) && data.signatures.length > 0) {
+            return {
+              value: {
+                signatures: data.signatures.map((s: any) => ({
+                  label: s.label,
+                  documentation: s.documentation ? { value: s.documentation } : undefined,
+                  parameters: (s.parameters || []).map((p: any) => ({
+                    label: p.label,
+                    documentation: p.documentation ? { value: p.documentation } : undefined,
+                  })),
+                })),
+                activeSignature: data.activeSignature ?? 0,
+                activeParameter: data.activeParameter ?? 0,
+              },
+              dispose: () => {},
+            };
+          }
+        } catch (e) {
+          console.error('Signature help provider error', e);
+        }
+        return null;
+      },
+    });
+  }
+}
+
+/**
+ * Connects to the backend WebSocket /ws/lsp-diagnostics stream to receive real-time
+ * compiler / linter diagnostics (red/yellow squiggly error and warning markers) from
+ * active language servers (Eclipse JDT.LS, Pyright, TypeScript, Rust-Analyzer, etc.)
+ */
+let semanticRegistered = false;
+/**
+ * Semantic highlighting for every language that has a real server (classes, interfaces, fields, methods, enum members...).
+ * The legend comes from the backend, so there is nothing to keep in sync by hand.
+ */
+export function registerSemanticTokens(monaco: typeof Monaco, getWorkspacePath: () => string): void {
+  if (semanticRegistered) return;
+  semanticRegistered = true;
+  void (async () => {
+    let legend: Monaco.languages.SemanticTokensLegend | null = null;
+    for (let i = 0; i < 6 && !legend; i++) {
+      await waitForBackend();
+      try { const d = await (await fetch('/api/lsp/semanticLegend')).json(); if (d?.legend?.tokenTypes) legend = d.legend; } catch {}
+      if (!legend) await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
+    }
+    if (!legend) { semanticRegistered = false; return; }
+
+    // a server that just finished importing/indexing has tokens now: ask Monaco to re-request them
+    const changed = new monaco.Emitter<void>();
+    let sig = '';
+    window.addEventListener('lsp-status-push', (e) => {
+      const s = (((e as CustomEvent).detail || []) as Array<{ language: string; status: string }>)
+        .filter((x) => x.status === 'running').map((x) => x.language).sort().join(',');
+      if (s !== sig) { sig = s; changed.fire(); }
+    });
+
+    for (const lang of LSP_LANG_LIST) {
+      if (lang === 'tailwindcss') continue;
+      monaco.languages.registerDocumentSemanticTokensProvider(lang, {
+        onDidChange: changed.event,
+        getLegend: () => legend!,
+        async provideDocumentSemanticTokens(model) {
+          try {
+            const d = await lspPost('/api/lsp/semanticTokens', model, {
+              language: lang, filePath: model.uri.fsPath || model.uri.path, workspacePath: getWorkspacePath(),
+            });
+            if (d?.success && Array.isArray(d.data) && d.data.length) return { data: new Uint32Array(d.data) };
+          } catch {}
+          return null;                       // no server yet: the Monarch colours stay
+        },
+        releaseDocumentSemanticTokens() {},
+      });
+    }
+  })();
+}
