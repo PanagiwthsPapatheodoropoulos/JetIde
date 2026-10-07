@@ -398,3 +398,189 @@ function normalizeLocalSuggestion(
 
   // Extract clean identifier name and package suffix (e.g. from JDT.LS "Autowired - org.springframework...")
   let rawLabel = typeof candidate.label === 'string' ? candidate.label : (candidate.label?.label || '');
+  let cleanName = rawLabel;
+  let packageDesc = '';
+  const dashMatch = rawLabel.match(/^([a-zA-Z0-9_$]+)\s*-\s*(.+)$/);
+  if (dashMatch) {
+    cleanName = dashMatch[1];
+    packageDesc = dashMatch[2];
+  }
+
+  let insertText: string = annotation
+    ? annotationInsertText(candidate)
+    : (candidate.insertText || cleanName);
+
+  // 1. Determine replacement range:
+  // When completing an annotation triggered by '@' (or '#' or '['), we replace from the trigger symbol
+  // so the entire token including the trigger symbol is cleanly replaced without duplicate '@'.
+  let targetRange: Monaco.IRange;
+  const rawEdit = candidate.textEdit || candidate.rawItem?.textEdit;
+
+  if (replaceFromTrigger) {
+    targetRange = wordRange(line, trigger.startColumn, wordInfo.endColumn);
+  } else if (rawEdit?.range) {
+    targetRange = {
+      startLineNumber: (rawEdit.range.start.line ?? 0) + 1,
+      startColumn: (rawEdit.range.start.character ?? 0) + 1,
+      endLineNumber: (rawEdit.range.end.line ?? 0) + 1,
+      endColumn: (rawEdit.range.end.character ?? 0) + 1,
+    };
+    if (rawEdit.newText) {
+      insertText = rawEdit.newText;
+    }
+  } else if (rawEdit?.replace) {
+    targetRange = {
+      startLineNumber: (rawEdit.replace.start.line ?? 0) + 1,
+      startColumn: (rawEdit.replace.start.character ?? 0) + 1,
+      endLineNumber: (rawEdit.replace.end.line ?? 0) + 1,
+      endColumn: (rawEdit.replace.end.character ?? 0) + 1,
+    };
+    if (rawEdit.newText) {
+      insertText = rawEdit.newText;
+    }
+  } else {
+    targetRange = wordRange(line, wordInfo.startColumn, wordInfo.endColumn);
+  }
+
+  // 2. Ironclad Double-Dot Prevention & Range Normalization:
+  // When completing after a dot (e.g. `test.` or `entries.stream().filt`),
+  // if target range starts on or before the dot, advance startColumn past the dot
+  // so Monaco never compares '.filt' against 'filter' and never overwrites the dot.
+  if (lineContent) {
+    // If target range begins on an existing dot
+    if (targetRange.startColumn > 0 && lineContent.charAt(targetRange.startColumn - 1) === '.') {
+      if (insertText.startsWith('.')) {
+        targetRange = { ...targetRange, startColumn: targetRange.startColumn + 1 };
+        insertText = insertText.replace(/^\.+/, '');
+      } else {
+        // Advance past the dot so targetRange covers the word being typed
+        targetRange = { ...targetRange, startColumn: targetRange.startColumn + 1 };
+      }
+    }
+
+    // If target range starts before wordInfo.startColumn and text between them contains a dot
+    if (wordInfo.startColumn > targetRange.startColumn) {
+      const sliceBetween = lineContent.substring(targetRange.startColumn - 1, wordInfo.startColumn - 1);
+      if (sliceBetween.includes('.')) {
+        targetRange = { ...targetRange, startColumn: wordInfo.startColumn };
+      }
+    }
+
+    // If target range begins after the existing dot (e.g. col 6 in 'test.')
+    const charBeforeStart = targetRange.startColumn > 1 ? lineContent.charAt(targetRange.startColumn - 2) : '';
+    if (charBeforeStart === '.' && insertText.startsWith('.')) {
+      insertText = insertText.replace(/^\.+/, '');
+    }
+
+    const textBefore = lineContent.substring(0, targetRange.startColumn - 1);
+    if (textBefore.endsWith('.') && insertText.startsWith('.')) {
+      insertText = insertText.replace(/^\.+/, '');
+    }
+  } else if (insertText.startsWith('.')) {
+    insertText = insertText.replace(/^\.+/, '');
+  }
+
+  // Ensure endColumn is at least wordInfo.endColumn
+  if (wordInfo.endColumn > targetRange.endColumn) {
+    targetRange = { ...targetRange, endColumn: wordInfo.endColumn };
+  }
+
+  // 3. Filter text logic:
+  // Monaco compares typed text inside targetRange against filterText.
+  // When targetRange begins with '@', filterText MUST begin with '@'.
+  let filterText: string | undefined = undefined;
+  if (annotation) {
+    if (replaceFromTrigger) {
+      filterText = `@${annotationFilterName(candidate)}`;
+    } else {
+      filterText = annotationFilterName(candidate);
+    }
+  } else {
+    const rawFilter = candidate.filterText || candidate.rawItem?.filterText;
+    if (rawFilter) {
+      filterText = rawFilter.startsWith('.') ? rawFilter.replace(/^\.+/, '') : rawFilter;
+    } else {
+      // Extract bare identifier from signature (e.g. "filter(...) : Stream" -> "filter")
+      const bareMatch = cleanName.match(/^([a-zA-Z0-9_$]+)/);
+      filterText = bareMatch ? bareMatch[1] : (cleanName.startsWith('.') ? cleanName.replace(/^\.+/, '') : cleanName);
+    }
+  }
+
+  // 4. Clean and format detail and documentation
+  let rawDetail = typeof candidate.detail === 'string' ? candidate.detail.trim() : '';
+  let cleanDetail = rawDetail || packageDesc || '';
+  let fullSignatureLines: string[] = [];
+
+  if (rawDetail.includes('\n') || rawDetail.includes('\r')) {
+    // Multi-line signatures from LSP (e.g. TypeScript interface + constructor)
+    fullSignatureLines = rawDetail
+      .split(/\r?\n/)
+      .map((l: string) => l.trim())
+      .filter(Boolean);
+    if (fullSignatureLines.length > 0) {
+      cleanDetail = fullSignatureLines.length > 1
+        ? fullSignatureLines.join('  ·  ')
+        : fullSignatureLines[0];
+      if (cleanDetail.length > 70) {
+        cleanDetail = fullSignatureLines[0];
+      }
+    }
+  }
+
+  // Format documentation with markdown
+  let docValue = '';
+  if (typeof candidate.documentation === 'string') {
+    docValue = candidate.documentation.trim();
+  } else if (candidate.documentation?.value) {
+    docValue = candidate.documentation.value.trim();
+  }
+
+  if (fullSignatureLines.length > 1) {
+    const codeBlock = '```\n' + fullSignatureLines.join('\n') + '\n```';
+    docValue = docValue ? `${codeBlock}\n\n${docValue}` : codeBlock;
+  }
+
+  // 5. Formatted UI label: show simple class/method name on left, package or return type on right
+  let displayLabel: any = candidate.label;
+  if (packageDesc) {
+    displayLabel = { label: cleanName, description: packageDesc };
+  } else if (typeof rawLabel === 'string') {
+    // Match JDT.LS method pattern: "filter(Predicate...): Stream<...>"
+    const methodSigMatch = rawLabel.match(/^([a-zA-Z0-9_$]+(?:\([^)]*\))?)\s*:\s*(.+)$/);
+    if (methodSigMatch) {
+      displayLabel = { label: methodSigMatch[1], description: methodSigMatch[2] };
+    }
+  }
+
+  const item: Monaco.languages.CompletionItem = {
+    label: displayLabel,
+    kind: mapCompletionKind(candidate, annotation) as Monaco.languages.CompletionItemKind,
+    detail: cleanDetail,
+    documentation: docValue ? { value: docValue } : undefined,
+    insertText,
+    filterText,
+    sortText: candidate.sortText || `1_${cleanName}`,
+    range: targetRange,
+  };
+
+  // Support snippets from LSP (insertTextFormat: 2) or raw snippets
+  if (candidate.insertTextFormat === 2) {
+    item.insertTextRules = monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet;
+  }
+
+  // Preserve real LSP auto-import additionalTextEdits
+  const addEdits = candidate.additionalTextEdits || candidate.rawItem?.additionalTextEdits;
+  if (Array.isArray(addEdits) && addEdits.length > 0) {
+    item.additionalTextEdits = addEdits.map((e: any) => ({
+      range: {
+        startLineNumber: (e.range?.start?.line ?? 0) + 1,
+        startColumn: (e.range?.start?.character ?? 0) + 1,
+        endLineNumber: (e.range?.end?.line ?? 0) + 1,
+        endColumn: (e.range?.end?.character ?? 0) + 1,
+      },
+      text: e.newText || '',
+    }));
+  }
+
+  return item;
+}
