@@ -398,3 +398,83 @@ export function useAppShortcuts(p: UseAppShortcutsParams): void {
         setActiveToolWindow('commit');
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.code === 'KeyZ') {
+        e.preventDefault();
+        openRollbackModal();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Backquote') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('jetide:open-branches'));
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'Backquote') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('jetide:open-git-menu'));
+        return;
+      }
+
+      // Ctrl+T (Update Project / Pull)
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyT') {
+        e.preventDefault();
+        pull();
+        return;
+      }
+
+      // Ctrl+Shift+K (Push)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyK') {
+        e.preventDefault();
+        push();
+        return;
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') {
+        const now = Date.now();
+        const pressDuration = now - shiftDownTime;
+        // Only count quick distinct taps (< 250ms press duration)
+        if (shiftDownTime > 0 && pressDuration < 250) {
+          if (now - lastShiftRelease < 350) {
+            setSearchEverywhereOpen(true);
+            lastShiftRelease = 0;
+          } else {
+            lastShiftRelease = now;
+          }
+        } else {
+          lastShiftRelease = 0;
+        }
+        shiftDownTime = 0;
+      }
+    };
+
+    const handleBlur = () => { shiftDownTime = 0; lastShiftRelease = 0; };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, [
+    activeToolWindow,
+    bottomWindowOpen,
+    activeBottomTab,
+    setActiveToolWindow,
+    setBottomWindowOpen,
+    setActiveBottomTab,
+    setSearchEverywhereOpen,
+    executeRun,
+    pull,
+    push,
+    pickFile,
+    pickFolder,
+    closeTab,
+    activeTabId,
+    activeTab?.path,
+    workspacePath,
+    flushAutoSaves,
+    stopRun
+  ]);
+}

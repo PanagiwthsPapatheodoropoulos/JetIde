@@ -1,21 +1,12 @@
-import React, { useState, useEffect, useRef, useMemo, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useIDE } from '../../context/IDEContext';
 import { Search, Replace, X } from 'lucide-react';
-import { getFileIcon } from '../icons/FileIcons';
 import { tabStore } from '../../store/tabStore';
-import { colorizeBlock, colorizeLine, highlightIn, languageOfFile } from '../../utils/syntaxColor';
+import { colorizeBlock, languageOfFile } from '../../utils/syntaxColor';
 import { useVirtualList } from '../../hooks/useVirtualList';
-
-interface GrepMatch {
-  filePath?: string;
-  file?: string;
-  line: number;
-  column?: number;
-  lineContent?: string;
-  content?: string;
-  relPath?: string;
-  preview?: string;
-}
+import { buildMatcher, ColorizedLine, GrepMatch, StagedReplaceFile } from './findInFiles/LineRenderers';
+import { FindPreviewPane } from './findInFiles/FindPreviewPane';
+import { StagedReplaceDialog } from './findInFiles/StagedReplaceDialog';
 
 interface FindInFilesModalProps {
   isOpen: boolean;
@@ -24,40 +15,6 @@ interface FindInFilesModalProps {
   initialQuery?: string;
   initialScope?: string | null;
 }
-
-const buildMatcher = (q: string, isRegex: boolean, cs: boolean): RegExp | null => {
-  if (!q) return null;
-  try { return new RegExp(isRegex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), cs ? 'g' : 'gi'); } catch { return null; }
-};
-
-const ColorizedLine = React.memo(function ColorizedLine({ text, lang, re }: { text: string; lang: string; re: RegExp | null }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    let alive = true;
-    el.textContent = text;                       // instant plain text, upgraded to coloured HTML a moment later
-    highlightIn(el, re, false);
-    void colorizeLine(text, lang).then((html) => {
-      if (!alive || !html) return;
-      el.innerHTML = html;
-      highlightIn(el, re, false);
-    });
-    return () => { alive = false; };
-  }, [text, lang, re]);
-  return <span ref={ref} className="block overflow-hidden text-ellipsis" style={{ whiteSpace: 'pre' }} />;
-});
-
-const HtmlLine = React.memo(function HtmlLine({ html, text, re, boxed }: { html?: string; text: string; re: RegExp | null; boxed?: boolean }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (html) el.innerHTML = html; else el.textContent = text;
-    if (re && new RegExp(re.source, re.flags.replace('g', '')).test(text)) highlightIn(el, re, !!boxed);
-  }, [html, text, re, boxed]);
-  return <span ref={ref} style={{ whiteSpace: 'pre' }} />;
-});
 
 export const FindInFilesModal: React.FC<FindInFilesModalProps> = ({
   isOpen,
@@ -80,7 +37,7 @@ export const FindInFilesModal: React.FC<FindInFilesModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [staged, setStaged] = useState<Array<{ filePath: string; relPath: string; count: number; samples: Array<{ line: number; before: string; after: string }>; on: boolean }> | null>(null);
+  const [staged, setStaged] = useState<StagedReplaceFile[] | null>(null);
 
   const selectedMatch = matches[selectedIndex] || null;
   const vlist = useVirtualList(matches.length, 26, 12);
@@ -125,7 +82,11 @@ export const FindInFilesModal: React.FC<FindInFilesModalProps> = ({
       .then((d) => {
         if (!alive) return;
         if (d.success && typeof d.content === 'string') {
-          previewCacheRef.current.set(filePath, d.content);
+          const cache = previewCacheRef.current;
+          if (d.content.length < 2_000_000) {
+            if (cache.size >= 20) cache.delete(cache.keys().next().value as string);
+            cache.set(filePath, d.content);
+          }
           setPreviewContent(d.content);
         } else {
           setPreviewContent(selectedMatch.lineContent || selectedMatch.content || '');
@@ -320,6 +281,11 @@ export const FindInFilesModal: React.FC<FindInFilesModalProps> = ({
       e.preventDefault();
       setIsRegex((prev) => !prev);
     } else if (e.key === 'Escape') {
+      if (staged) {
+        e.preventDefault();
+        setStaged(null);
+        return;
+      }
       onClose();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -363,75 +329,6 @@ export const FindInFilesModal: React.FC<FindInFilesModalProps> = ({
   }, {} as Record<string, GrepMatch[]>);
 
   const totalFiles = Object.keys(fileGroups).length;
-
-  const renderPreview = () => {
-    if (!selectedMatch) {
-      return (
-        <div className="flex flex-col items-center justify-center h-full text-jb-textDim text-[12.5px] select-none">
-          <span>Select a search result to preview code</span>
-        </div>
-      );
-    }
-
-    if (previewLoading && !previewContent) {
-      return (
-        <div className="flex items-center justify-center h-full text-jb-textDim text-[12.5px] animate-pulse select-none">
-          Loading file preview...
-        </div>
-      );
-    }
-
-    const allLines = previewContent ? previewContent.split('\n') : [selectedMatch.lineContent || selectedMatch.content || ''];
-    const targetLine = selectedMatch.line;
-    const startLine = Math.max(1, targetLine - PREVIEW_BEFORE);
-    const endLine = Math.min(allLines.length, targetLine + PREVIEW_AFTER);
-    const colors = previewColors && previewColors.key === colorKey ? previewColors : null;
-
-    const lines: React.ReactNode[] = [];
-
-    if (startLine > 1) {
-      lines.push(
-        <div key="above" className="text-jb-textDim/40 text-[10.5px] italic pl-14 py-0.5 select-none font-mono">
-          ... {startLine - 1} lines above
-        </div>
-      );
-    }
-
-    for (let l = startLine; l <= endLine; l++) {
-      const isTarget = l === targetLine;
-      const text = allLines[l - 1] ?? '';
-      lines.push(
-        <div
-          key={l}
-          ref={isTarget ? activeLineRef : undefined}
-          className={`flex items-start text-[12px] font-mono leading-5 ${
-            isTarget
-              ? 'bg-[#253852]/75 border-l-2 border-jb-blue text-white'
-              : 'text-jb-text/85 hover:bg-white/5 border-l-2 border-transparent'
-          }`}
-        >
-          <span className={`w-12 shrink-0 text-right pr-3 select-none font-mono text-[11px] leading-5 ${
-            isTarget ? 'text-jb-blue font-bold' : 'text-jb-textDim/50'
-          }`}>
-            {l}
-          </span>
-          <span className="font-mono leading-5 flex-1 pr-4 overflow-x-hidden">
-            <HtmlLine html={colors?.lines[l - colors.from]} text={text} re={matcher} boxed={isTarget} />
-          </span>
-        </div>
-      );
-    }
-
-    if (endLine < allLines.length) {
-      lines.push(
-        <div key="below" className="text-jb-textDim/40 text-[10.5px] italic pl-14 py-0.5 select-none font-mono">
-          ... {allLines.length - endLine} lines below
-        </div>
-      );
-    }
-
-    return lines;
-  };
 
   return (
     <div
@@ -665,80 +562,28 @@ export const FindInFilesModal: React.FC<FindInFilesModalProps> = ({
           )}
         </div>
 
-        {/* BOTTOM SECTION: CODE PREVIEW PANE (Lower half, IntelliJ style) */}
-        <div className="flex-1 min-h-[220px] flex flex-col bg-jb-panel overflow-hidden">
-          {/* PREVIEW SUB-HEADER */}
-          <div className="h-7 bg-jb-sidebar border-b border-jb-border/70 px-3 flex items-center justify-between text-[11px] select-none shrink-0">
-            {selectedMatch ? (() => {
-              const targetFile = selectedMatch.filePath || selectedMatch.file || '';
-              const fileName = targetFile.split(/[\\/]/).pop() || targetFile;
-              let relDir = selectedMatch.relPath || targetFile;
-              if (workspacePath && targetFile.startsWith(workspacePath)) {
-                relDir = targetFile.substring(workspacePath.length).replace(/^[\\/]/, '');
-              }
-              relDir = relDir.replace(/[\\/][^\\/]*$/, '');
-              return (
-                <>
-                  <div className="flex items-center gap-2 truncate flex-1 mr-2">
-                    <span className="shrink-0">{getFileIcon(fileName)}</span>
-                    <span className="font-semibold text-white text-[12px] truncate">{fileName}</span>
-                    {relDir && (
-                      <span className="text-jb-textDim/70 truncate text-[11px] font-mono">{relDir}</span>
-                    )}
-                  </div>
-                  <span className="text-jb-textDim font-mono text-[11px] shrink-0 px-1.5 py-0.5 rounded bg-jb-bg border border-jb-border/60">
-                    Line {selectedMatch.line}
-                  </span>
-                </>
-              );
-            })() : (
-              <span className="text-jb-textDim text-[11px]">Preview</span>
-            )}
-          </div>
-
-          {/* PREVIEW CODE LINES */}
-          <div
-            ref={previewContainerRef}
-            className="flex-1 overflow-y-auto bg-jb-bg/80 font-mono text-[12px] py-2 relative"
-          >
-            {renderPreview()}
-          </div>
-        </div>
+        <FindPreviewPane
+          selectedMatch={selectedMatch}
+          workspacePath={workspacePath}
+          previewLoading={previewLoading}
+          previewContent={previewContent}
+          previewColors={previewColors}
+          colorKey={colorKey}
+          matcher={matcher}
+          previewBefore={PREVIEW_BEFORE}
+          previewAfter={PREVIEW_AFTER}
+          activeLineRef={activeLineRef}
+          previewContainerRef={previewContainerRef}
+        />
 
         {staged && (
-          <div className="fixed inset-0 z-[210] bg-black/60 flex items-center justify-center p-6" onClick={() => setStaged(null)}>
-            <div className="w-[760px] max-w-full max-h-[80vh] bg-jb-panel border border-jb-border rounded-lg shadow-2xl flex flex-col overflow-hidden text-[12px]" onClick={(e) => e.stopPropagation()}>
-              <div className="px-4 py-2.5 border-b border-jb-border bg-jb-sidebar flex items-center gap-3">
-                <span className="font-semibold text-white truncate">Replace “{query}” → “{replacement}”</span>
-                <span className="text-jb-textDim shrink-0">{staged.filter((f) => f.on).length} of {staged.length} files</span>
-                <button className="ml-auto text-jb-blue hover:underline" onClick={() => setStaged(staged.map((f) => ({ ...f, on: true })))}>All</button>
-                <button className="text-jb-blue hover:underline" onClick={() => setStaged(staged.map((f) => ({ ...f, on: false })))}>None</button>
-              </div>
-              <div className="flex-1 overflow-y-auto divide-y divide-jb-border/40">
-                {staged.map((f, i) => (
-                  <div key={f.filePath} className="px-4 py-2">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox" className="accent-jb-blue" checked={f.on} onChange={() => setStaged(staged.map((x, j) => (j === i ? { ...x, on: !x.on } : x)))} />
-                      <span className="text-white truncate">{f.relPath}</span>
-                      <span className="text-jb-textDim shrink-0">{f.count} line{f.count === 1 ? '' : 's'}</span>
-                    </label>
-                    {f.samples.map((s) => (
-                      <div key={s.line} className="ml-6 mt-1 font-mono text-[11.5px] leading-5">
-                        <div className="truncate text-jb-red/90">- {s.line}: {s.before.trim()}</div>
-                        <div className="truncate text-jb-green">+ {s.line}: {s.after.trim()}</div>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-              <div className="px-4 py-2.5 border-t border-jb-border bg-jb-sidebar flex justify-end gap-2">
-                <button className="px-3 py-1.5 rounded hover:bg-jb-hover" onClick={() => setStaged(null)}>Cancel</button>
-                <button disabled={!staged.some((f) => f.on)} className="px-4 py-1.5 rounded bg-jb-blue text-white font-medium disabled:opacity-40" onClick={() => void handleReplaceAll()}>
-                  Replace in {staged.filter((f) => f.on).length} file(s)
-                </button>
-              </div>
-            </div>
-          </div>
+          <StagedReplaceDialog
+            query={query}
+            replacement={replacement}
+            staged={staged}
+            setStaged={setStaged}
+            onConfirmReplace={handleReplaceAll}
+          />
         )}
 
         {/* FOOTER BAR */}

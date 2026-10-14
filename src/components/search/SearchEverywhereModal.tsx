@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useIDE } from '../../context/IDEContext';
-import { Search, FileCode, Play, GitBranch, Settings, X, Terminal, Clock } from 'lucide-react';
+import { Search, FileCode, Play, GitBranch, Settings, X, Terminal, Clock, Sparkles } from 'lucide-react';
 import { getFileIcon } from '../icons/FileIcons';
 import { DEFAULT_ACTIONS, effectiveCombo } from '../../utils/keymap';
 import { readRecentFiles } from '../../utils/recentFiles';
 import { fuzzyScore } from '../../utils/fuzzy';
+import { useIconThemesList, setIconTheme, getIconThemeId } from '../../utils/iconTheme';
 
 const getRelativeDir = (fullPath: string, wsPath: string | null): string => {
   if (!fullPath) return '';
@@ -105,7 +106,16 @@ export const SearchEverywhereModal: React.FC = () => {
 
   // Available Actions
   // Generated from the keymap: same actions everywhere, and the shortcut shown is the user's own
-  const actions = DEFAULT_ACTIONS
+  const iconThemes = useIconThemesList();
+  const currentIconTheme = getIconThemeId();
+  interface ActionItem {
+    id: string;
+    name: string;
+    shortcut: string;
+    icon: React.ReactNode;
+    action: () => void | boolean;
+  }
+  const actions: ActionItem[] = DEFAULT_ACTIONS
     .filter((a) => !['searchEverywhere', 'actionSearch', 'goToFile'].includes(a.id))
     .map((a) => ({
       id: a.id,
@@ -114,6 +124,24 @@ export const SearchEverywhereModal: React.FC = () => {
       icon: <Settings className="w-3.5 h-3.5 text-jb-textMuted" />,
       action: () => window.dispatchEvent(new CustomEvent('jetide:run-action', { detail: a.id })),
     }));
+
+  actions.push({
+    id: 'iconTheme:built-in',
+    name: 'Preferences: File Icon Theme -> Built-in (Modern VS Code / JetBrains)',
+    shortcut: currentIconTheme === null ? 'Active' : '',
+    icon: <Sparkles className="w-3.5 h-3.5 text-jb-blue" />,
+    action: () => void setIconTheme(null),
+  });
+
+  for (const t of iconThemes) {
+    actions.push({
+      id: `iconTheme:${t.id}`,
+      name: `Preferences: File Icon Theme -> ${t.label} (${t.ext})`,
+      shortcut: currentIconTheme === t.id ? 'Active' : '',
+      icon: <Sparkles className="w-3.5 h-3.5 text-jb-green" />,
+      action: () => void setIconTheme(t.id),
+    });
+  }
 
   const filteredActions = actions.filter(a => !q || a.name.toLowerCase().includes(q));
 
@@ -133,7 +161,8 @@ export const SearchEverywhereModal: React.FC = () => {
       symbols.slice(0, activeCategory === 'symbols' ? 50 : 10).forEach(s => items.push({ type: 'symbol', data: s }));
     }
     if (!isSymbolMode && (activeCategory === 'all' || activeCategory === 'actions')) {
-      filteredActions.forEach(a => items.push({ type: 'action', data: a }));
+      const actionList = (activeCategory === 'all' && !q) ? filteredActions.slice(0, 8) : (activeCategory === 'actions' ? filteredActions.slice(0, 50) : filteredActions.slice(0, 15));
+      actionList.forEach(a => items.push({ type: 'action', data: a }));
     }
   }
 
