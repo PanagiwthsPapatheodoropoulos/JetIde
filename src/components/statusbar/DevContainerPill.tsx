@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Box } from 'lucide-react';
 import { useIDE } from '../../context/IDEContext';
 import { postJson } from '../../utils/api';
+import { confirmDialog } from '../../utils/dialogs';
 
 interface St { available: boolean; running: boolean; building: boolean; name?: string }
 
@@ -31,11 +32,40 @@ export const DevContainerPill: React.FC = () => {
     if (st.building) return;
     try {
       if (!st.running) {
-        if (!window.confirm('Reopen this project in its dev container?\n\nJetIDE builds / starts the container from .devcontainer/devcontainer.json and runs its lifecycle commands inside it. New terminals and Run commands will execute in the container.')) return;
-        await postJson('/api/devcontainer/up', { workspace: workspacePath });
-        setSt({ ...st, building: true });
+        const ok = await confirmDialog({
+          title: 'Dev Container',
+          message: 'Reopen this project in its dev container?\n\nJetIDE builds / starts the container from .devcontainer/devcontainer.json and runs its lifecycle commands inside it. New terminals and Run commands will execute in the container.',
+          okText: 'Reopen in Container',
+        });
+        if (!ok) return;
+        const promptTrust = async (data: any) => {
+          const cmds = Array.isArray(data.commands) && data.commands.length ? `\n\nLifecycle commands:\n• ${data.commands.join('\n• ')}` : '';
+          const trustOk = await confirmDialog({
+            title: 'Trust Dev Container Configuration?',
+            message: `This repository defines lifecycle commands to run inside the container.${cmds}\n\nDo you want to trust this dev container configuration?`,
+            okText: 'Trust and Start',
+          });
+          if (!trustOk) return;
+          await postJson('/api/devcontainer/up', { workspace: workspacePath, trust: true });
+          setSt({ ...st, building: true });
+        };
+
+        try {
+          const res: any = await postJson('/api/devcontainer/up', { workspace: workspacePath });
+          if (res?.needsTrust) await promptTrust(res);
+          else setSt({ ...st, building: true });
+        } catch (err: any) {
+          if (err?.data?.needsTrust) await promptTrust(err.data);
+          else throw err;
+        }
       } else {
-        if (!window.confirm(`Stop and remove the dev container "${st.name}"?\n\nTerminals and Run go back to your machine. Files are not affected.`)) return;
+        const ok = await confirmDialog({
+          title: 'Stop Dev Container',
+          message: `Stop and remove the dev container "${st.name}"?\n\nTerminals and Run go back to your machine. Files are not affected.`,
+          okText: 'Stop Container',
+          danger: true,
+        });
+        if (!ok) return;
         await postJson('/api/devcontainer/down', { workspace: workspacePath });
         await load();
       }

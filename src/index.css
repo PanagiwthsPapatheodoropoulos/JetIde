@@ -52,11 +52,13 @@ input.bg-jb-bg::placeholder, textarea.bg-jb-bg::placeholder { color: rgb(var(--j
 [data-theme-type='light'] .text-white:is([class~='bg-jb-blue'], [class~='bg-red-600'], [class~='bg-red-700'], [class~='bg-emerald-500']) { color: #fff; }
 
 /* debugger */
-.jb-breakpoint-glyph { background: rgb(var(--jb-red)); border-radius: 50%; width: 10px !important; height: 10px !important; margin: 5px 0 0 5px; }
+.jb-breakpoint-glyph { background: rgb(var(--jb-red)); border-radius: 50%; width: 10px !important; height: 10px !important; margin: 5px 0 0 5px; cursor: pointer; }
 .jb-breakpoint-cond { background: rgb(var(--jb-amber)) !important; }
 .jb-breakpoint-log { background: rgb(var(--jb-purple)) !important; }
 .jb-debug-line { background: rgb(var(--jb-blue) / 0.28); }
 .jb-debug-arrow::before { content: '▶'; color: rgb(var(--jb-green)); font-size: 11px; margin-left: 4px; }
+.monaco-editor .margin-view-overlays .glyph-margin { cursor: pointer; }
+.monaco-editor .margin-view-overlays .line-numbers { cursor: pointer; }
 
 /* Hide scrollbar for tabs row */
 .no-scrollbar::-webkit-scrollbar {
@@ -132,4 +134,49 @@ header input,
 header select,
 header a {
   -webkit-app-region: no-drag;
+}
+
+/* Smooth GPU micro-animations & UI polish */
+.modal-overlay, [data-modal-overlay] {
+  animation: fadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.modal-card, [data-modal-card] {
+  animation: scaleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+.dropdown-menu, [data-dropdown] {
+  animation: slideDown 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+/* Tabular numbers for status bar, counters and editor metrics */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth interactive transitions */
+button, input, select, textarea {
+  transition-property: background-color, border-color, color, box-shadow, opacity;
+  transition-duration: 150ms;
+  transition-timing-function: ease;
+}
+
+/* Accessible keyboard navigation focus ring */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[role="treeitem"]:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid #3574f0;
+  outline-offset: 1px;
+}
+
+/* Respect user preferences for reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useIDE } from '../../context/IDEContext';
 import { postJson } from '../../utils/api';
+import { alertDialog } from '../../utils/dialogs';
 
 interface Interp { path: string; version: string; venv: boolean; kind: string }
 
@@ -30,7 +31,7 @@ export const PythonInterpreterSwitcher: React.FC = () => {
 
   const choose = async (path: string) => {
     setOpen(false);
-    try { await postJson('/api/dev/python/select', { workspace: workspacePath, path }); } catch (e: any) { window.alert(e.message); }
+    try { await postJson('/api/dev/python/select', { workspace: workspacePath, path }); } catch (e: any) { await alertDialog({ title: 'Python Interpreter', message: e.message, icon: 'warning' }); }
     loadCurrent();
     window.dispatchEvent(new CustomEvent('lsp-status-update'));
   };

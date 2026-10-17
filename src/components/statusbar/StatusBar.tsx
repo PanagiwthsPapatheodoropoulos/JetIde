@@ -79,12 +79,6 @@ export const StatusBar: React.FC = () => {
     } catch {}
   }, [workspacePath]);
 
-  const lspBusy = useMemo(
-    () => lspServers.some((s) => ['starting', 'indexing', 'installing'].includes(s.status)),
-    [lspServers]
-  );
-
-  const busy = lspServers.some((s) => LSP_BUSY.includes(s.status));
 
   useEffect(() => {
     fetchLspStatus();
