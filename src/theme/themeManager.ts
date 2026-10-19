@@ -26,7 +26,10 @@ const DARCULA: ThemeDef = {
       { token: 'comment.doc', foreground: '7A7E85', fontStyle: 'italic' },
       { token: 'comment.doc.tag', foreground: 'C77DBB', fontStyle: 'italic' },
       { token: 'keyword', foreground: 'CF8E6D' },
+      { token: 'keyword.directive', foreground: 'CF8E6D', fontStyle: 'bold' },
+      { token: 'preprocessor', foreground: 'CF8E6D' },
       { token: 'string', foreground: '6AAB73' }, { token: 'string.escape', foreground: 'CF8E6D' },
+      { token: 'string.include', foreground: '6AAB73' },
       { token: 'number', foreground: '2AACB8' }, { token: 'regexp', foreground: '6AAB73' },
       { token: 'operator', foreground: 'BCBEC4' }, { token: 'delimiter', foreground: 'BCBEC4' },
       // types / classes (Monarch + semantic tokens)
@@ -75,7 +78,11 @@ const LIGHT: ThemeDef = {
     rules: [
       { token: '', foreground: '080808' }, { token: 'comment', foreground: '8C8C8C', fontStyle: 'italic' },
       { token: 'comment.doc', foreground: '8C8C8C', fontStyle: 'italic' },
-      { token: 'keyword', foreground: '0033B3' }, { token: 'string', foreground: '067D17' }, { token: 'number', foreground: '1750EB' },
+      { token: 'keyword', foreground: '0033B3' },
+      { token: 'keyword.directive', foreground: '0033B3', fontStyle: 'bold' },
+      { token: 'preprocessor', foreground: '0033B3' },
+      { token: 'string', foreground: '067D17' },
+      { token: 'string.include', foreground: '067D17' }, { token: 'number', foreground: '1750EB' },
       { token: 'type', foreground: '00627A' }, { token: 'type.identifier', foreground: '00627A' },
       { token: 'class', foreground: '00627A', fontStyle: 'bold' }, { token: 'class.identifier', foreground: '00627A', fontStyle: 'bold' },
       { token: 'interface', foreground: '00627A' },
@@ -87,10 +94,133 @@ const LIGHT: ThemeDef = {
   },
   terminal: { background: '#ffffff', foreground: '#222426', cursor: '#222426', selectionBackground: '#cfdcf8', black: '#000000', red: '#c4262e', green: '#208a3c', yellow: '#9a6700', blue: '#3574f0', magenta: '#871094', cyan: '#007e8a', white: '#6c707e' },
 };
-export const BUILTIN_THEMES = [DARCULA, LIGHT];
+export const CURSOR_DARK: ThemeDef = {
+  id: 'cursor-dark', name: 'Cursor Dark', type: 'dark', source: 'builtin',
+  tokens: {
+    bg: '#0f111a', sidebar: '#090b10', panel: '#090b10', bar: '#090b10', border: '#191c26', borderLight: '#262a36',
+    hover: '#171922', active: '#1f2230', activeBorder: '#80cbc4', blue: '#82aaff', green: '#c3e88d', amber: '#ffcb6b',
+    red: '#ff5370', purple: '#c792ea', cyan: '#89ddff', text: '#eeffff', textMuted: '#757d91', textDim: '#5c6370',
+    gutter: '#0f111a', gutterText: '#464b5d', menu: '#141721', selection: '#26334d', strong: '#ffffff',
+    vcsModified: '#82aaff', vcsAdded: '#c3e88d', vcsUntracked: '#ff5370', vcsIgnored: '#5c6370', vcsNew: '#c3e88d', vcsDeleted: '#ff5370',
+    titlebar: '#090b10', titlebarText: '#eeffff', titlebarBorder: '#191c26',
+    statusbar: '#090b10', statusbarText: '#8f93a2', statusbarBorder: '#191c26',
+    tabActive: '#0f111a', tabInactive: '#141721', tabActiveText: '#ffffff', tabInactiveText: '#757d91', tabActiveBorder: '#80cbc4',
+    input: '#141721', inputText: '#eeffff', inputBorder: '#262a36', inputPlaceholder: '#5c6370',
+    badge: '#80cbc4', badgeText: '#090b10',
+    scrollbar: '#191c26', scrollbarHover: '#262a36', scrollbarActive: '#3f4455',
+  },
+  monaco: {
+    base: 'vs-dark',
+    rules: [
+      { token: '', foreground: 'EEFFFF' },
+      { token: 'comment', foreground: '676E95', fontStyle: 'italic' },
+      { token: 'comment.doc', foreground: '676E95', fontStyle: 'italic' },
+      { token: 'comment.doc.tag', foreground: 'C792EA', fontStyle: 'italic' },
+      // Keywords & modifiers
+      { token: 'keyword', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.directive', foreground: 'C792EA', fontStyle: 'bold' },
+      { token: 'preprocessor', foreground: 'C792EA' },
+      { token: 'keyword.control', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.this', foreground: 'FF5370', fontStyle: 'italic' },
+      { token: 'variable.language.this', foreground: 'FF5370', fontStyle: 'italic' },
+      { token: 'keyword.return', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.synchronized', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.public', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.private', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.protected', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.final', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.static', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.class', foreground: 'FFCB6B' },
+      { token: 'keyword.new', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'keyword.null', foreground: 'F78C6C' },
+      { token: 'keyword.true', foreground: 'F78C6C' },
+      { token: 'keyword.false', foreground: 'F78C6C' },
+      { token: 'storage', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'storage.type', foreground: 'C792EA', fontStyle: 'italic' },
+      { token: 'storage.modifier', foreground: 'C792EA', fontStyle: 'italic' },
+      // Strings & Numbers
+      { token: 'string', foreground: 'C3E88D' },
+      { token: 'string.include', foreground: 'C3E88D' },
+      { token: 'string.escape', foreground: '89DDFF' },
+      { token: 'number', foreground: 'F78C6C' },
+      { token: 'number.float', foreground: 'F78C6C' },
+      { token: 'number.hex', foreground: 'F78C6C' },
+      { token: 'regexp', foreground: '80CBC4' },
+      // Delimiters & Operators
+      { token: 'operator', foreground: '89DDFF' },
+      { token: 'delimiter', foreground: '89DDFF' },
+      { token: 'delimiter.bracket', foreground: '89DDFF' },
+      // Types / Classes
+      { token: 'type.declaration', foreground: 'FFCB6B' },
+      { token: 'class.declaration', foreground: 'FFCB6B' },
+      { token: 'interface.declaration', foreground: 'FFCB6B' },
+      { token: 'enum.declaration', foreground: 'FFCB6B' },
+      { token: 'struct.declaration', foreground: 'FFCB6B' },
+      { token: 'type', foreground: '82AAFF' },
+      { token: 'type.identifier', foreground: '82AAFF' },
+      { token: 'class', foreground: 'FFCB6B' },
+      { token: 'class.identifier', foreground: 'FFCB6B' },
+      { token: 'interface', foreground: '82AAFF' },
+      { token: 'struct', foreground: '82AAFF' },
+      { token: 'enum', foreground: 'FFCB6B' },
+      { token: 'typeParameter', foreground: '80CBC4' },
+      { token: 'namespace', foreground: 'EEFFFF' },
+      // Functions & Methods
+      { token: 'function', foreground: '82AAFF' },
+      { token: 'function.call', foreground: '82AAFF' },
+      { token: 'method', foreground: '82AAFF' },
+      { token: 'method.declaration', foreground: '82AAFF' },
+      { token: 'macro', foreground: '82AAFF' },
+      // Variables & Properties
+      { token: 'variable', foreground: 'EEFFFF' },
+      { token: 'variable.parameter', foreground: 'EEFFFF' },
+      { token: 'variable.readonly', foreground: 'EEFFFF' },
+      { token: 'parameter', foreground: 'EEFFFF' },
+      { token: 'property', foreground: 'EEFFFF' },
+      { token: 'property.declaration', foreground: 'EEFFFF' },
+      { token: 'constant', foreground: '82AAFF' },
+      { token: 'enumMember', foreground: '82AAFF' },
+      { token: 'event', foreground: 'EEFFFF' },
+      { token: 'label', foreground: 'EEFFFF' },
+      { token: 'annotation', foreground: 'FFCB6B' },
+      { token: 'decorator', foreground: 'FFCB6B' },
+      { token: 'tag', foreground: 'F07178' },
+      { token: 'attribute.name', foreground: 'C792EA' },
+      { token: 'attribute.value', foreground: 'C3E88D' },
+    ],
+    colors: {
+      'editor.background': '#0F111A',
+      'editor.foreground': '#EEFFFF',
+      'editor.lineHighlightBackground': '#141721',
+      'editor.selectionBackground': '#26334D',
+      'editor.inactiveSelectionBackground': '#1A2233',
+      'editorCursor.foreground': '#FFCC00',
+      'editorWhitespace.foreground': '#262A36',
+      'editorLineNumber.foreground': '#464B5D',
+      'editorLineNumber.activeForeground': '#EEFFFF',
+      'editorGutter.background': '#0F111A',
+      'editorGutter.modifiedBackground': '#82AAFF',
+      'editorGutter.addedBackground': '#C3E88D',
+      'editorGutter.deletedBackground': '#FF5370',
+      'editorIndentGuide.background': '#1A1D28',
+      'editorIndentGuide.activeBackground': '#2E3346',
+      'editorWidget.background': '#141721',
+      'editorWidget.border': '#262A36',
+      'editorSuggestWidget.background': '#141721',
+      'editorSuggestWidget.border': '#262A36',
+      'editorSuggestWidget.selectedBackground': '#26334D',
+      'editorSuggestWidget.highlightForeground': '#80CBC4',
+    },
+  },
+  terminal: {
+    black: '#090B10', red: '#FF5370', green: '#C3E88D', yellow: '#FFCB6B',
+    blue: '#82AAFF', magenta: '#C792EA', cyan: '#89DDFF', white: '#EEFFFF',
+  },
+};
+export const BUILTIN_THEMES = [CURSOR_DARK, DARCULA, LIGHT];
 
 interface ThemeState { current: ThemeDef; installed: ThemeDef[] }
-let state: ThemeState = { current: DARCULA, installed: [] };
+let state: ThemeState = { current: CURSOR_DARK, installed: [] };
 const listeners = new Set<() => void>();
 const setState = (p: Partial<ThemeState>) => { state = { ...state, ...p }; listeners.forEach((l) => l()); };
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
@@ -98,7 +228,10 @@ export const useThemeState = () => useSyncExternalStore(subscribe, () => state);
 export const allThemes = () => [...BUILTIN_THEMES, ...state.installed];
 
 const channels = (h: string) => {
-  const m = /^#?([0-9a-f]{6})/i.exec(h);
+  const short = /^#?([0-9a-f])([0-9a-f])([0-9a-f])[0-9a-f]?$/i.exec(h);
+  const m = short
+    ? [h, short[1] + short[1] + short[2] + short[2] + short[3] + short[3]]
+    : /^#?([0-9a-f]{6})/i.exec(h);
   if (!m) return '0 0 0';
   const n = parseInt(m[1], 16);
   return `${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255}`;
@@ -141,8 +274,11 @@ export function applyTheme(def: ThemeDef, persist = true): void {
 }
 
 export function selectTheme(id: string): void {
-  const t = allThemes().find((x) => x.id === id);
-  if (t) applyTheme(t);
+  const t = allThemes().find((x) => x.id === id || (id === 'cursor' && x.id === 'cursor-dark'));
+  if (t) {
+    try { localStorage.setItem('jetide_cursor_v1_set', '1'); } catch {}
+    applyTheme(t);
+  }
 }
 
 export async function refreshInstalled(): Promise<void> {
@@ -158,10 +294,19 @@ export async function refreshInstalled(): Promise<void> {
 }
 
 export function initTheme(): void {
-  let def = DARCULA;
+  let def: ThemeDef = CURSOR_DARK;
   try {
+    const hasExplicit = localStorage.getItem('jetide_cursor_v1_set');
     const cached = JSON.parse(localStorage.getItem('jetide_theme_def') || 'null');
-    if (cached?.id && cached.tokens) def = cached;          // instant, no backend needed
+    if (hasExplicit && cached?.id && cached.tokens) {
+      def = cached;
+    } else {
+      // Default to the requested Cursor Dark theme
+      def = CURSOR_DARK;
+      localStorage.setItem('jetide_cursor_v1_set', '1');
+      localStorage.setItem('jetide_theme', CURSOR_DARK.id);
+      localStorage.setItem('jetide_theme_def', JSON.stringify(CURSOR_DARK));
+    }
   } catch {}
   applyTheme(def, false);
   void refreshInstalled();

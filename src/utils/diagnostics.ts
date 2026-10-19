@@ -90,6 +90,7 @@ export function countMarkersForFile(filePath: string, fileName: string): MarkerC
     const matches = target ? markerPath === target : !!targetName && markerPath.endsWith('/' + targetName);
 
     if (!matches) continue;
+    if (/early construction context|Flexible Constructor Bodies/i.test(marker.message)) continue;
     if (marker.severity === 8) counts.errors++;
     else if (marker.severity === 4) counts.warnings++;
   }

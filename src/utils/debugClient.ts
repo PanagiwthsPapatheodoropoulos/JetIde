@@ -10,7 +10,7 @@ let excKey = '';
 const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
 
 const pendingEval = new Map<number, (res: { result?: string; error?: string }) => void>();
-let evalSeq = 1000;
+let evalSeq = 1_000_000;
 
 function connect(): WebSocket {
   if (ws && ws.readyState <= 1) return ws;
@@ -189,6 +189,8 @@ export const debugClient = {
       workspacePath,
       breakpoints: debugStore.get().breakpoints,
       bpMeta: debugStore.get().bpMeta,
+      // null = never configured (adapter defaults); [] = the user deliberately turned everything off
+      exceptionFilters: excKey && localStorage.getItem(excKey) === null ? null : debugStore.get().exceptionFilters,
     });
   },
 

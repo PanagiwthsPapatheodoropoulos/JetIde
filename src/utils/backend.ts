@@ -57,6 +57,8 @@ export function reportBackendFailure(): void {
       if (r.ok) {
         backendUp = true;
         recoveryTimer = null;
+        sessionToken = null;                 // a restarted backend has a NEW token: sockets must not reconnect with the old one
+        await refreshToken();
         // IDEContext re-warms language servers / git / tree, the editor re-pushes its open buffers
         window.dispatchEvent(new CustomEvent('jetide:backend-up'));
         return;
@@ -88,7 +90,9 @@ export function installBackendWatchdog(): void {
 
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
-    if (!url.includes('/api/')) return nativeFetch!(input, init);
+    let sameOriginApi = false;
+    try { const u = new URL(url, window.location.href); sameOriginApi = u.origin === window.location.origin && u.pathname.startsWith('/api/'); } catch {}
+    if (!sameOriginApi) return nativeFetch!(input, init);
     const op = takeCurrentOp();                         // read synchronously: gitRun() sets it just before calling fetch()
     const needsToken = !NO_TOKEN.some((p) => url.includes(p));
     const tagged = (tok: string | null): RequestInit => {

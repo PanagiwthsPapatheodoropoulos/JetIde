@@ -59,18 +59,20 @@ function compute(monaco: typeof Monaco, model: Monaco.editor.ITextModel, positio
     if (isString && col === to && tokText.length > 1) {
       const q = tokText[0];
       if ((q === '"' || q === "'" || q === '`') && tokText[tokText.length - 1] === q && tokText[tokText.length - 2] !== '\\') isString = false;
+      if (q === '<' && tokText[tokText.length - 1] === '>') isString = false;
     }
     if (isComment && col === to && /(?:\*\/|-->)$/.test(tokText)) isComment = false;
 
     if (!isString) return { ...NONE, insideComment: isComment };
 
-    const quoteLen = /^["'`]/.test(tokText) ? 1 : 0;
+    const isInclude = /^\s*#\s*(?:include|import)\b/.test(lineText);
+    const quoteLen = /^["'`<]/.test(tokText) ? 1 : 0;
     const stringPrefix = lineText.slice(from + quoteLen, col);
     const before = lineText.slice(0, from).trimEnd();
     return {
       insideString: true, insideComment: false, insideTemplateInterpolation: false,
       stringPrefix,
-      isPathString: /^(\.{1,2}[\\/]|[\\/]|~[\\/])/.test(stringPrefix.trim()),
+      isPathString: isInclude || /^(\.{1,2}[\\/]|[\\/]|~[\\/])/.test(stringPrefix.trim()),
       isClassNameString:
         /(?:className|class)\s*=\s*\{?$/i.test(before) ||
         /(?:clsx|cn|cva|twMerge|classNames)\s*\((?:[^()]*,)?\s*$/i.test(before),
