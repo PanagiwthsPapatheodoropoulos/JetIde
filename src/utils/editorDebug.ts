@@ -1,5 +1,6 @@
 import { debugStore, BpMeta } from '../store/debugStore';
 import { debugClient } from './debugClient';
+import { promptDialog } from './dialogs';
 
 const norm = (p: string) => (p || '').replace(/\\/g, '/').toLowerCase();
 
@@ -39,18 +40,18 @@ function registerDebugHover(monaco: any) {
   });
 }
 
-export function editBreakpointModal(filePath: string, lineNumber: number) {
+export async function editBreakpointModal(filePath: string, lineNumber: number) {
   const normPath = norm(filePath);
   const key = Object.keys(debugStore.get().breakpoints).find((k) => norm(k) === normPath) || filePath;
   const curMeta = debugStore.get().bpMeta[key]?.[lineNumber] || {};
 
-  const cond = window.prompt('Breakpoint condition (e.g. x > 5 or i === 10):', curMeta.condition || '');
+  const cond = await promptDialog('Breakpoint condition (e.g. x > 5 or i === 10):', curMeta.condition || '', { title: 'Edit Breakpoint' });
   if (cond === null) return; // cancelled
 
-  const logMsg = window.prompt('Log message on hit (leave empty for regular break):', curMeta.logMessage || '');
+  const logMsg = await promptDialog('Log message on hit (leave empty for regular break):', curMeta.logMessage || '', { title: 'Edit Breakpoint' });
   if (logMsg === null) return;
 
-  const hit = window.prompt('Hit count condition (e.g. ">= 5", "% 2 == 0"; leave empty for none):', curMeta.hitCondition || '');
+  const hit = await promptDialog('Hit count condition (e.g. ">= 5", "% 2 == 0"; leave empty for none):', curMeta.hitCondition || '', { title: 'Edit Breakpoint' });
   if (hit === null) return;
 
   const newMeta: BpMeta = {};
@@ -95,11 +96,13 @@ export function attachEditorDebugging(editor: any, monaco: any, getTab: () => { 
       if (hasCond) msg = `Conditional Breakpoint: \`${meta.condition}\` (Shift+click to edit)`;
       else if (hasLog) msg = `Logpoint: "${meta.logMessage}" (Shift+click to edit)`;
 
+      const bpLane = (monaco.editor as any).GlyphMarginLane?.Left;
       return {
         range: new monaco.Range(l, 1, l, 1),
         options: {
           glyphMarginClassName: glyphClass,
           glyphMarginHoverMessage: { value: msg },
+          ...(bpLane !== undefined ? { glyphMargin: { position: bpLane } } : {}),
         },
       };
     }));
@@ -141,13 +144,22 @@ export function attachEditorDebugging(editor: any, monaco: any, getTab: () => { 
   const onEdit = editor.onDidChangeModelContent(() => { clearTimeout(timer); timer = setTimeout(syncBack, 400); });
   const onModel = editor.onDidChangeModel(render);
   const onMouse = editor.onMouseDown((e: any) => {
-    if (e.event.leftButton && e.target?.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) {
-      const line = e.target.position.lineNumber;
-      if (e.event.shiftKey || e.event.altKey) {
-        editBp(line);
-      } else {
-        toggle(line);
-      }
+    if (!e.event.leftButton) return;
+    const isGlyph = e.target?.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN;
+    const isLineNum = e.target?.type === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS;
+    if (!isGlyph && !isLineNum) return;
+
+    const el = e.target.element as HTMLElement | null;
+    if (el?.closest?.('.jb-gn') || (el && /\bjb-gn\b/.test(el.className))) return;
+
+    const line = e.target.position?.lineNumber ??
+      editor.getTargetAtClientPoint(e.event.posx || e.event.browserEvent?.clientX, e.event.posy || e.event.browserEvent?.clientY)?.position?.lineNumber;
+    if (!line) return;
+
+    if (e.event.shiftKey || e.event.altKey) {
+      editBp(line);
+    } else {
+      toggle(line);
     }
   });
 
