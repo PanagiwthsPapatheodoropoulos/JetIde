@@ -1,6 +1,44 @@
+import { useEffect, useState } from 'react';
 import { waitForBackend } from './backend';
 import { setIconTheme } from './iconTheme';
 import { refreshInstalled } from '../theme/themeManager';
+import { reactivateExtensionHost } from './extHostClient';
+
+export interface ExtensionViewInfo {
+  id: string;
+  containerId: string;
+  title: string;
+  icon?: string;
+  extensionId: string;
+  type: string;
+  entryHtml?: string | null;
+}
+
+let cachedViews: ExtensionViewInfo[] = [];
+const viewListeners = new Set<() => void>();
+
+export async function refreshExtensionViews(): Promise<ExtensionViewInfo[]> {
+  try {
+    const res = await fetch('/api/ext/views');
+    const d = await res.json();
+    if (d.success && Array.isArray(d.views)) {
+      cachedViews = d.views;
+      viewListeners.forEach((cb) => cb());
+    }
+  } catch {}
+  return cachedViews;
+}
+
+export function useExtensionViews(): ExtensionViewInfo[] {
+  const [views, setViews] = useState<ExtensionViewInfo[]>(cachedViews);
+  useEffect(() => {
+    refreshExtensionViews().then(setViews);
+    const onChange = () => { void refreshExtensionViews().then(setViews); };
+    window.addEventListener('jetide:extensions-changed', onChange);
+    return () => window.removeEventListener('jetide:extensions-changed', onChange);
+  }, []);
+  return views;
+}
 
 let disposables: Array<{ dispose(): void }> = [];
 const LANG_MAP: Record<string, string> = {
@@ -44,6 +82,8 @@ export async function refreshExtensions(): Promise<void> {
 export async function afterExtensionChange(): Promise<void> {
   await refreshInstalled();
   await refreshExtensions();
+  await refreshExtensionViews();
+  void reactivateExtensionHost();                  // a freshly installed extension with activation "*" starts (after the trust prompt)
   window.dispatchEvent(new CustomEvent('jetide:extensions-changed'));
 }
 
@@ -53,4 +93,5 @@ export async function initExtensions(): Promise<void> {
   try { id = localStorage.getItem('jetide_icon_theme'); } catch {}
   if (id) await setIconTheme(id, false);
   await refreshExtensions();
+  void refreshExtensionViews();
 }

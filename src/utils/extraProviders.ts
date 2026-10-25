@@ -104,7 +104,7 @@ export function registerExtraProviders(monaco: typeof Monaco, getWorkspace: () =
       : text.replace(/(=\s*")([^"]*)(")/, `$1${version}$3`);
     if (next !== text) model.pushEditOperations([], [{ range: new monaco.Range(line, 1, line, text.length + 1), text: next }], () => null);
   });
-  monaco.languages.registerCodeLensProvider('ini', {
+  for (const lang of ['toml', 'ini']) monaco.languages.registerCodeLensProvider(lang, {
     async provideCodeLenses(model) {
       const none = { lenses: [] as Monaco.languages.CodeLens[], dispose() {} };
       if (!/Cargo\.toml$/i.test(model.uri.path)) return none;
