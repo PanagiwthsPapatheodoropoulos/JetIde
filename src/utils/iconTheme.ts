@@ -35,6 +35,7 @@ export function useIconThemesList(): IconThemeInfo[] {
 
 const STYLE_ID = 'jetide-icon-theme-fonts';
 const clean = (s: string) => s.replace(/["\\\n\r]/g, '');
+const tok = (s?: string) => (s && /^[\w\s.%-]{1,40}$/.test(s) ? s : 'normal');   // unquoted CSS values: whitelist only
 /** Injects / updates / removes the @font-face rules of the active font-glyph icon theme. */
 export function applyIconFonts(fonts?: IconFont[]): void {
   let el = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
@@ -42,7 +43,7 @@ export function applyIconFonts(fonts?: IconFont[]): void {
   if (!el) { el = document.createElement('style'); el.id = STYLE_ID; document.head.appendChild(el); }
   el.textContent = fonts.map((f) =>
     `@font-face{font-family:"${clean(f.family)}";src:${f.src.map((s) => `url("${clean(s.url)}")${s.format ? ` format("${clean(s.format)}")` : ''}`).join(',')};` +
-    `font-weight:${clean(f.weight || 'normal')};font-style:${clean(f.style || 'normal')};font-display:block;}`).join('\n');
+    `font-weight:${tok(f.weight)};font-style:${tok(f.style)};font-display:block;}`).join('\n');
 }
 
 export async function setIconTheme(id: string | null, persist = true): Promise<void> {
