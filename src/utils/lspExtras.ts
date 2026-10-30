@@ -178,13 +178,17 @@ export function registerLspExtras(monaco: typeof Monaco, getWorkspace: () => str
         });
         if (!Array.isArray(res?.result)) return { hints: [], dispose: () => {} };
         return {
-          hints: res.result.map((h: any) => ({
-            label: typeof h.label === 'string' ? h.label : (Array.isArray(h.label) ? h.label.map((p: any) => p.value).join('') : ''),
-            position: { lineNumber: h.position.line + 1, column: h.position.character + 1 },
-            kind: h.kind === 1 ? monaco.languages.InlayHintKind.Type : monaco.languages.InlayHintKind.Parameter,
-            paddingLeft: h.paddingLeft,
-            paddingRight: h.paddingRight,
-          })),
+          hints: res.result.map((h: any) => {
+            let labelText = typeof h.label === 'string' ? h.label : (Array.isArray(h.label) ? h.label.map((p: any) => p.value).join('') : '');
+            if (labelText.length > 28) labelText = labelText.slice(0, 26) + '…';
+            return {
+              label: labelText,
+              position: { lineNumber: h.position.line + 1, column: h.position.character + 1 },
+              kind: h.kind === 1 ? monaco.languages.InlayHintKind.Type : monaco.languages.InlayHintKind.Parameter,
+              paddingLeft: h.paddingLeft,
+              paddingRight: h.paddingRight,
+            };
+          }),
           dispose: () => {},
         };
       },

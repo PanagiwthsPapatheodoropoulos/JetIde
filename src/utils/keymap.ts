@@ -2,8 +2,8 @@ import { useSyncExternalStore } from 'react';
 
 export interface KeyAction { id: string; label: string; group: string; combo: string }
 
-export const IS_ELECTRON = typeof window !== 'undefined' && !!((window as any).electronAPI || (window as any).electron);
-const BROWSER_ALT: Record<string, string> = { pull: 'Ctrl+Alt+U', goToFile: 'Ctrl+Alt+N' };
+export const IS_ELECTRON = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || !!((window as any).electronAPI || (window as any).electron));
+const BROWSER_ALT: Record<string, string> = { pull: 'Ctrl+Alt+U', goToFile: 'Ctrl+Alt+G' };
 
 export const DEFAULT_ACTIONS: KeyAction[] = [
   { id: 'searchEverywhere', label: 'Search Everywhere / Quick Open', group: 'Navigation', combo: 'Ctrl+P' },
@@ -17,6 +17,14 @@ export const DEFAULT_ACTIONS: KeyAction[] = [
   { id: 'replaceInFiles', label: 'Replace in Files', group: 'Navigation', combo: 'Ctrl+Shift+R' },
   { id: 'openFile', label: 'Open File', group: 'Navigation', combo: 'Ctrl+O' },
   { id: 'openFolder', label: 'Open Folder', group: 'Navigation', combo: 'Ctrl+Shift+O' },
+  { id: 'newProject', label: 'New Project (All Languages & Frameworks)…', group: 'File', combo: 'Ctrl+Alt+N' },
+  { id: 'newCppProject', label: 'New C++ Project (CMake)…', group: 'File', combo: '' },
+  { id: 'newRustProject', label: 'New Rust Project (Cargo)…', group: 'File', combo: '' },
+  { id: 'newGoProject', label: 'New Go Project…', group: 'File', combo: '' },
+  { id: 'newPythonProject', label: 'New Python Project…', group: 'File', combo: '' },
+  { id: 'newReactProject', label: 'New React / Vite Project…', group: 'File', combo: '' },
+  { id: 'newJavaProject', label: 'New Java Project (Maven)…', group: 'File', combo: '' },
+  { id: 'newDotnetProject', label: 'New C# .NET Project…', group: 'File', combo: '' },
   { id: 'newScratch', label: 'New Scratch File…', group: 'File', combo: 'Ctrl+Alt+Shift+Insert' },
   { id: 'saveAll', label: 'Save All', group: 'File', combo: 'Ctrl+Shift+S' },
   { id: 'closeTab', label: 'Close Active Tab', group: 'Navigation', combo: 'Ctrl+F4' },
@@ -24,6 +32,8 @@ export const DEFAULT_ACTIONS: KeyAction[] = [
   { id: 'navBack', label: 'Back', group: 'Navigation', combo: 'Ctrl+Alt+Left' },
   { id: 'navForward', label: 'Forward', group: 'Navigation', combo: 'Ctrl+Alt+Right' },
   { id: 'settings', label: 'Settings', group: 'Navigation', combo: 'Ctrl+Alt+S' },
+  { id: 'reloadWindow', label: 'Reload Window (Refresh)', group: 'Window', combo: 'Ctrl+Alt+R' },
+  { id: 'refreshWorkspace', label: 'Refresh Workspace & Git', group: 'Project', combo: 'Ctrl+Shift+F5' },
   { id: 'run', label: 'Run', group: 'Run', combo: 'Shift+F10' },
   { id: 'editConfigurations', label: 'Edit Configurations…', group: 'Run', combo: 'Alt+Shift+F10' },
   { id: 'toolProject', label: 'Project', group: 'Tool windows', combo: 'Alt+1' },
@@ -70,8 +80,7 @@ export function useKeymapVersion(): number {
 const persist = () => {
   try { localStorage.setItem(KEY, JSON.stringify(overrides)); } catch {}
   keymapVersion++;
-  listeners.forEach((l) => l());
-  window.dispatchEvent(new Event('jetide:keymap-changed'));
+  window.dispatchEvent(new Event('jetide:keymap-changed'));   // subscribeKeymap already listens to this event
 };
 const defaultOf = (id: string): string => {
   if (!IS_ELECTRON && BROWSER_ALT[id]) return BROWSER_ALT[id];
@@ -79,11 +88,60 @@ const defaultOf = (id: string): string => {
 };
 export const defaultCombo = defaultOf;
 
+export const VSCODE_PRESET_COMBOS: Record<string, string> = {
+  actionSearch: 'Ctrl+Shift+P',
+  searchEverywhere: 'Ctrl+P',
+  goToFile: 'Ctrl+P',
+  replaceInFiles: 'Ctrl+Shift+H',
+  symbolSearch: 'Ctrl+T',
+  pull: 'Ctrl+Alt+U',
+  settings: 'Ctrl+,',
+  closeTab: 'Ctrl+W',
+  toggleTerminal: 'Ctrl+`',
+  run: 'F5',
+  toolProject: 'Ctrl+Shift+E',
+  toggleGit: 'Ctrl+Shift+G',
+  toggleProblems: 'Ctrl+Shift+M',
+};
+
+export function applyKeymapPreset(preset: 'jetbrains' | 'vscode'): void {
+  overrides = {};
+  if (preset === 'vscode') {
+    for (const [id, combo] of Object.entries(VSCODE_PRESET_COMBOS)) {
+      overrides[id] = combo;
+    }
+  }
+  persist();
+}
+
+export function detectActivePreset(): 'jetbrains' | 'vscode' | 'custom' {
+  const keys = Object.keys(overrides);
+  if (keys.length === 0) return 'jetbrains';
+  const vsKeys = Object.keys(VSCODE_PRESET_COMBOS);
+  const isVscode = vsKeys.length === keys.length && vsKeys.every((k) => overrides[k] === VSCODE_PRESET_COMBOS[k]);
+  if (isVscode) return 'vscode';
+  return 'custom';
+}
+
 export const effectiveCombo = (id: string): string => (id in overrides ? overrides[id] : defaultOf(id));
 
 export function tip(label: string, id: string): string {
   const combo = effectiveCombo(id);
   return combo ? `${label} (${combo})` : label;
+}
+
+export function findConflicts(): Array<{ combo: string; actions: string[] }> {
+  const map = new Map<string, string[]>();
+  for (const a of DEFAULT_ACTIONS) {
+    const c = effectiveCombo(a.id);
+    if (!c) continue;
+    const list = map.get(c) ?? [];
+    list.push(a.id);
+    map.set(c, list);
+  }
+  return [...map.entries()]
+    .filter(([_, list]) => list.length > 1)
+    .map(([combo, actions]) => ({ combo, actions }));
 }
 export function setCombo(id: string, combo: string): void {
   overrides = { ...overrides };
@@ -117,6 +175,7 @@ function parse(combo: string): Parsed | null {
   return p;
 }
 export function matches(e: KeyboardEvent, combo: string): boolean {
+  if (e.getModifierState?.('AltGraph')) return false;   // AltGr types characters on non-US layouts
   const p = parse(combo);
   return !!p && (e.ctrlKey || e.metaKey) === p.ctrl && e.altKey === p.alt && e.shiftKey === p.shift && e.code === p.code;
 }
@@ -141,7 +200,11 @@ export function handleKeymapEvent(e: KeyboardEvent, run: Record<string, () => vo
     if (c && fn && matches(e, c)) { e.preventDefault(); fn(); return true; }
   }
   for (const a of DEFAULT_ACTIONS) {
-    if (effectiveCombo(a.id) !== a.combo && matches(e, a.combo) && !DEFAULT_ACTIONS.some((b) => { const c = effectiveCombo(b.id); return !!c && matches(e, c); })) return true;
+    const d = defaultOf(a.id);                       // platform default (browser alternatives included), not the Electron one
+    if (d && effectiveCombo(a.id) !== d && matches(e, d) && !DEFAULT_ACTIONS.some((b) => { const c = effectiveCombo(b.id); return !!c && matches(e, c); })) {
+      e.preventDefault();
+      return true;
+    }
   }
   return false;
 }
