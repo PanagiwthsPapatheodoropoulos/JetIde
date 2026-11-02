@@ -1,106 +1,21 @@
 import type * as Monaco from 'monaco-editor';
-import { cursorContext } from './cursorContext';
-import { reportBackendFailure, waitForBackend } from './backend';
-import { LSP_LANG_LIST, serverKeyOf } from './lspLanguages';
-import { backoff, whenVisible } from './backoff';
-import { notifyDiagnosticsChanged } from './diagnostics';
+import { getGlobalWorkspacePath, setGlobalWorkspacePath } from './lsp/shared';
+import { registerCompletionProviders } from './lsp/completionProvider';
+import { registerMarkupTagProviders, setupAutoClosingTags } from './lsp/markupTags';
+import { registerLanguageFeatureProviders, registerSemanticTokens } from './lsp/languageProviders';
 
-class BoundedMap<K, V> extends Map<K, V> {
-  constructor(private max: number) { super(); }
-  set(k: K, v: V): this {
-    if (this.size >= this.max && !this.has(k)) this.delete(this.keys().next().value!);
-    return super.set(k, v);
-  }
-}
-
-// Common void/self-closing HTML tags
-const VOID_TAGS = new Set([
-  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
-  'link', 'meta', 'param', 'source', 'track', 'wbr'
-]);
-
-let globalGetWorkspacePath: () => string = () => '';
-
-async function fetchFact(kind: string): Promise<any> {
-  try {
-    const ws = globalGetWorkspacePath();
-    const res = await fetch(`/api/dev/facts?kind=${encodeURIComponent(kind)}&workspacePath=${encodeURIComponent(ws)}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success) return data.value;
-    }
-  } catch {}
-  return null;
-}
-
-let pyBuiltinsCache: Array<{ name: string; kind: number; detail: string; doc: string }> | null = null;
-async function pythonBuiltins(): Promise<Array<{ name: string; kind: number; detail: string; doc: string }>> {
-  if (pyBuiltinsCache) return pyBuiltinsCache;
-  const list = await fetchFact('pyBuiltins');
-  if (Array.isArray(list) && list.length) {
-    pyBuiltinsCache = list.map((item: any) => ({
-      name: item.name || item.label || item,
-      kind: item.kind ?? 2,
-      detail: item.detail || item.name || '',
-      doc: item.doc || item.documentation || '',
-    }));
-    return pyBuiltinsCache;
-  }
-  return [];
-}
-
-let mavenTagsCache: string[] | null = null;
-async function mavenTags(): Promise<string[]> {
-  if (mavenTagsCache) return mavenTagsCache;
-  const list = await fetchFact('mavenTags');
-  if (Array.isArray(list) && list.length) {
-    mavenTagsCache = list;
-    return mavenTagsCache;
-  }
-  return [];
-}
-
-let jsxAttrsCache: string[] | null = null;
-async function jsxAttributes(): Promise<string[]> {
-  if (jsxAttrsCache) return jsxAttrsCache;
-  const list = await fetchFact('jsxAttrs');
-  if (Array.isArray(list) && list.length) {
-    jsxAttrsCache = list;
-    return jsxAttrsCache;
-  }
-  return [];
-}
-
-let tagNames: string[] | null = null;
-let tagNamesAt = 0;
-async function htmlTagNames(): Promise<string[] | null> {
-  if (tagNames) return tagNames;
-  if (Date.now() - tagNamesAt < 3000) return null;
-  tagNamesAt = Date.now();
-  try {
-    const ws = globalGetWorkspacePath();
-    const res = await fetch('/api/lsp/completion', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ language: 'html', code: '<', line: 1, column: 2, filePath: `${ws || '.'}/.jetide/virtual-tags.html`, workspacePath: ws }),
-    });
-    const d = await res.json();
-    if (d?.source === 'lsp' && Array.isArray(d.completions)) {
-      const names = [...new Set<string>(d.completions.map((c: any) => String(c.rawItem?.label ?? c.label)).filter((n: string) => /^[a-z][\w-]*$/i.test(n)))];
-      if (names.length) { tagNames = names; return tagNames; }
-    }
-  } catch {}
-  const fromDev = await fetchFact('htmlTags');
-  if (Array.isArray(fromDev) && fromDev.length) { tagNames = fromDev; return tagNames; }
-  return null;
-}
-
-const PYTHON_SNIPPETS = [
-  { label: 'class', detail: 'class Definition', insertText: 'class ${1:ClassName}:\n    """${2:Docstring}"""\n    def __init__(self${3}):\n        $0' },
-  { label: 'def', detail: 'def Function', insertText: 'def ${1:function_name}(${2:self}):\n    """${3:Docstring}"""\n    $0' },
-  { label: 'main', detail: 'if __name__ == "__main__":', insertText: 'if __name__ == "__main__":\n    ${1:main()}' },
-  { label: 'dataclass', detail: '@dataclass class', insertText: '@dataclass\nclass ${1:ClassName}:\n    ${2:field}: ${3:str}\n    $0' },
-];
+export { LANGUAGE_BLOCK_SNIPPETS } from './lsp/snippets';
+export {
+  calculateImportInsertPosition,
+  buildImportEdit,
+  type UnresolvedOccurrence,
+  scanModelUnresolvedSymbols,
+  optimizeImports,
+} from './lsp/imports';
+export { noteSynced, isSynced, resetSynced, lspPost } from './lsp/shared';
+export { registerSemanticTokens } from './lsp/languageProviders';
+export { resetLspDiagnostics, getCachedLspDiagnostics, setupLspDiagnosticsListener } from './lsp/diagnosticsBridge';
+export { setupAutoClosingTags };
 
 let isRegistered = false;
 
