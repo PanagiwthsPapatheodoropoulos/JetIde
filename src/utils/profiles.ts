@@ -12,10 +12,11 @@ export interface Pack {
   keymap?: Record<string, string>;
 }
 const PROFILES_KEY = 'jetide_profiles';
+const DANGEROUS_SETTING_KEY_RE = /(?:path|home|executable|command|formatter|terminalprofile)/i;
 const PORTABLE_SETTINGS = [
   'fontSize', 'fontFamily', 'tabSize', 'lspIdleMinutes', 'autoSave', 'autoSaveDelay', 'formatOnSave', 'inlayHints',
-  ...Object.keys(SCHEMA),
-];   // never machine paths
+  ...Object.keys(SCHEMA).filter((k) => !DANGEROUS_SETTING_KEY_RE.test(k)),
+];   // strictly whitelisted: never machine paths, formatters, terminal profiles or executables
 
 export const loadProfiles = (): Pack[] => { try { const v = JSON.parse(localStorage.getItem(PROFILES_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
 export const saveProfiles = (p: Pack[]) => { try { localStorage.setItem(PROFILES_KEY, JSON.stringify(p)); } catch {} };
@@ -30,11 +31,20 @@ export function snapshotPack(name: string, description = ''): Pack {
 export function validatePack(raw: any): Pack {
   if (!raw || raw.format !== 'jetide-pack/1' || typeof raw.name !== 'string' || !raw.name.trim()) throw new Error('Not a JetIDE pack (expected format "jetide-pack/1" with a name)');
   const ext = raw.themeExtension;
+  let safeSettings: Record<string, unknown> | undefined;
+  if (raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings)) {
+    safeSettings = {};
+    for (const [k, v] of Object.entries(raw.settings)) {
+      if (PORTABLE_SETTINGS.includes(k) && !DANGEROUS_SETTING_KEY_RE.test(k)) {
+        safeSettings[k] = v;
+      }
+    }
+  }
   return {
     format: 'jetide-pack/1', name: raw.name.trim().slice(0, 80),
     description: typeof raw.description === 'string' ? raw.description.slice(0, 300) : undefined,
     author: typeof raw.author === 'string' ? raw.author.slice(0, 80) : undefined,
-    settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : undefined,
+    settings: safeSettings,
     themeId: typeof raw.themeId === 'string' ? raw.themeId : undefined,
     themeExtension: ext && /^[\w.-]+$/.test(ext.namespace) && /^[\w.-]+$/.test(ext.name) ? { namespace: ext.namespace, name: ext.name } : undefined,
     keymap: raw.keymap && typeof raw.keymap === 'object' ? raw.keymap : undefined,

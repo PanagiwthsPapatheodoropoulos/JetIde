@@ -6,6 +6,10 @@ if (typeof window !== 'undefined') window.addEventListener('jetide:theme-changed
 
 export const languageOfFile = (p: string): string => detectLanguage(p.split(/[\\/]/).pop() || p);
 
+function sanitizeColorizedHtml(raw: string): string {
+  return raw.replace(/<(?!\/?span(\s+class="[^"]*")?\s*>)[^>]+>/gi, '');
+}
+
 /** HTML for ONE line, tokenized by the same engine + theme as the editor. '' = no tokenizer (plain text). */
 export async function colorizeLine(text: string, lang: string): Promise<string> {
   const monaco = (window as any).monaco;
@@ -14,7 +18,8 @@ export async function colorizeLine(text: string, lang: string): Promise<string> 
   const hit = lineCache.get(key);
   if (hit !== undefined) return hit;
   try {
-    const html: string = (await monaco.editor.colorize(text, lang, { tabSize: 4 })).replace(/(<br\s*\/?>)+$/i, '');
+    const rawHtml: string = (await monaco.editor.colorize(text, lang, { tabSize: 4 })).replace(/(<br\s*\/?>)+$/i, '');
+    const html = sanitizeColorizedHtml(rawHtml);
     if (lineCache.size > 4000) lineCache.clear();
     lineCache.set(key, html);
     return html;
@@ -27,7 +32,7 @@ export async function colorizeBlock(lines: string[], lang: string): Promise<stri
   if (!monaco || !lines.length || !lang || lang === 'plaintext') return null;
   try {
     const html: string = await monaco.editor.colorize(lines.join('\n'), lang, { tabSize: 4 });
-    const parts = html.split(/<br\s*\/?>/i);
+    const parts = html.split(/<br\s*\/?>/i).map(sanitizeColorizedHtml);
     return parts.length >= lines.length ? parts.slice(0, lines.length) : null;
   } catch { return null; }
 }

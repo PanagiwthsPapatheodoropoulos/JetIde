@@ -9,19 +9,21 @@ export function readSavedConfigs(ws: string): RunConfig[] {
   const v = read<unknown>(key(ws), []);
   return Array.isArray(v) ? (v as RunConfig[]) : [];
 }
-let pendingTimer: ReturnType<typeof setTimeout> | null = null;
-export const hasPendingConfigSave = () => pendingTimer !== null;
+const pending = new Map<string, ReturnType<typeof setTimeout>>();          // one debounce per workspace
+export const hasPendingConfigSave = (ws?: string) => (ws === undefined ? pending.size > 0 : pending.has(ws));
+const saveLocal = (ws: string, list: RunConfig[]) => { try { localStorage.setItem(key(ws), JSON.stringify(list)); } catch {} };
 
 /** Debounced write of .jetide/runConfigurations.json (the modal saves on every keystroke). */
 function writeConfigFile(ws: string, list: RunConfig[]): void {
-  if (pendingTimer) clearTimeout(pendingTimer);
-  pendingTimer = setTimeout(() => {
-    pendingTimer = null;
+  const old = pending.get(ws);
+  if (old) clearTimeout(old);
+  pending.set(ws, setTimeout(() => {
+    pending.delete(ws);
     fetch('/api/run/configs/save', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace: ws, configs: list }),
+      body: JSON.stringify({ workspace: ws, configs: list.filter((c) => c.shared === true) }),   // only "Store as project file" ones are shared
     }).catch(() => {});
-  }, 500);
+  }, 500));
 }
 
 export function saveConfigs(ws: string, list: RunConfig[], notify = true): void {
@@ -32,8 +34,12 @@ export function saveConfigs(ws: string, list: RunConfig[], notify = true): void 
 
 /** The project file wins (it may have been edited by hand or pulled from git); never while a local save is still pending. */
 export function adoptFileConfigs(ws: string, fromFile: RunConfig[]): void {
-  if (pendingTimer || !fromFile.length) return;
-  try { localStorage.setItem(key(ws), JSON.stringify(fromFile)); } catch {}
+  if (pending.has(ws) || !fromFile.length) return;
+  const shared = fromFile.map((c) => ({ ...c, shared: true }));
+  const names = new Set(shared.map((c) => c.name));
+  // the project file owns the shared ones; private configurations stay as they are
+  const privateOnes = readSavedConfigs(ws).filter((c) => c.shared !== true && !names.has(c.name));
+  try { localStorage.setItem(key(ws), JSON.stringify([...shared, ...privateOnes])); } catch {}
 }
 export const readSelectedName = (ws: string): string => { try { return localStorage.getItem(selKey(ws)) || ''; } catch { return ''; } };
 export const saveSelectedName = (ws: string, name: string): void => { try { localStorage.setItem(selKey(ws), name); } catch {} };
@@ -44,11 +50,14 @@ export function mergeConfigs(ws: string, detected: RunConfig[]): RunConfig[] {
   const seenRaw = read<unknown>(seenKey(ws), []);
   const seen: string[] = Array.isArray(seenRaw) ? (seenRaw as string[]) : [];
   try { localStorage.setItem(seenKey(ws), JSON.stringify([...new Set([...seen, ...detected.map((c) => c.name)])])); } catch {}
-  if (!saved.length) return detected;
+  if (!saved.length) {
+    if (detected.length) saveLocal(ws, detected);   // persist on first sight; local only, never POST an empty project file
+    return detected;
+  }
   const have = new Set(saved.map((c) => c.name));
   const fresh = detected.filter((c) => !have.has(c.name) && !seen.includes(c.name));
   if (!fresh.length) return saved;
   const next = [...saved, ...fresh];
-  saveConfigs(ws, next, false);
+  saveLocal(ws, next);
   return next;
 }

@@ -47,8 +47,8 @@ function beacon(): void {
   saveTimes();
   const tok = authToken();
   try {
-    const body = JSON.stringify({ set, remove, times: stampsFor([...Object.keys(set), ...remove]) });
-    const ok = navigator.sendBeacon(`/api/store${tok ? `?token=${encodeURIComponent(tok)}` : ''}`, new Blob([body], { type: 'application/json' }));
+    const body = JSON.stringify({ token: tok, set, remove, times: stampsFor([...Object.keys(set), ...remove]) });
+    const ok = navigator.sendBeacon('/api/store', new Blob([body], { type: 'application/json' }));
     if (ok) { pendingSet = {}; pendingRemove = new Set(); }
   } catch {}
 }

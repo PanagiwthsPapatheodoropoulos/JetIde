@@ -1,6 +1,10 @@
 export function revealInFileManager(filePath: string): void {
   if (!filePath) return;
-  fetch(`/api/fs/reveal?path=${encodeURIComponent(filePath)}`).catch(() => {});
+  fetch('/api/fs/reveal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: filePath }),
+  }).catch(() => {});
 }
 
 export function getRevealLabel(platform?: string): string {
