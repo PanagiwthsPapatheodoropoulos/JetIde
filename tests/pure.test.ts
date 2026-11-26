@@ -548,3 +548,197 @@ describe('Build Tools & Toolchain Inspector', () => {
       const res = await cmakeProjects(testDir);
       expect(res.length).toBe(1);
       expect(res[0].name).toBe('MyTestApp');
+      expect(res[0].type).toBe('cmake');
+      expect(res[0].targets).toContain('my_app');
+      expect(res[0].targets).toContain('my_lib');
+    } finally {
+      fs.rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it('dotnetProjects parses .csproj and detects target framework', async () => {
+    const tmp = os.tmpdir();
+    const testDir = path.join(tmp, `jetide_dotnet_test_${Date.now()}`);
+    fs.mkdirSync(testDir, { recursive: true });
+    try {
+      fs.writeFileSync(
+        path.join(testDir, 'MyApp.csproj'),
+        '<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net8.0</TargetFramework>\n  </PropertyGroup>\n</Project>'
+      );
+      const res = await dotnetProjects(testDir);
+      expect(res.length).toBe(1);
+      expect(res[0].name).toBe('MyApp');
+      expect(res[0].targetFramework).toBe('net8.0');
+      expect(res[0].isExecutable).toBe(true);
+    } finally {
+      fs.rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
+  describe('addDependencyToBuildFile', () => {
+    it('adds normal dependency to build.gradle', () => {
+      const initial = 'dependencies {\n    implementation "com.google.guava:guava:33.0.0-jre"\n}\n';
+      const res = addDependencyToBuildFile('build.gradle', initial, {
+        group: 'org.apache.commons',
+        artifact: 'commons-lang3',
+        version: '3.14.0',
+        scope: 'compile',
+      });
+      expect(res).toContain("implementation 'org.apache.commons:commons-lang3:3.14.0'");
+    });
+
+    it('adds lombok to build.gradle with both compileOnly and annotationProcessor', () => {
+      const initial = 'dependencies {\n    implementation "org.springframework.boot:spring-boot-starter-web"\n}\n';
+      const res = addDependencyToBuildFile('build.gradle', initial, {
+        group: 'org.projectlombok',
+        artifact: 'lombok',
+        scope: 'provided',
+      });
+      expect(res).toContain("compileOnly 'org.projectlombok:lombok'");
+      expect(res).toContain("annotationProcessor 'org.projectlombok:lombok'");
+    });
+
+    it('adds lombok to build.gradle.kts with both compileOnly and annotationProcessor', () => {
+      const initial = 'dependencies {\n    implementation("org.springframework.boot:spring-boot-starter-web")\n}\n';
+      const res = addDependencyToBuildFile('build.gradle.kts', initial, {
+        group: 'org.projectlombok',
+        artifact: 'lombok',
+        scope: 'provided',
+      });
+      expect(res).toContain('compileOnly("org.projectlombok:lombok")');
+      expect(res).toContain('annotationProcessor("org.projectlombok:lombok")');
+    });
+
+    it('adds lombok to pom.xml with provided scope', () => {
+      const initial = '<project>\n    <modelVersion>4.0.0</modelVersion>\n    <dependencies>\n    </dependencies>\n</project>\n';
+      const res = addDependencyToBuildFile('pom.xml', initial, {
+        group: 'org.projectlombok',
+        artifact: 'lombok',
+        scope: 'provided',
+      });
+      expect(res).toContain('<groupId>org.projectlombok</groupId>');
+      expect(res).toContain('<artifactId>lombok</artifactId>');
+      expect(res).toContain('<scope>provided</scope>');
+    });
+  });
+
+  describe('safeEntryPath (Zip-Slip and Path Traversal Protection)', () => {
+    const dest = path.resolve(os.tmpdir(), 'jetide-zip-test');
+
+    it('resolves valid relative paths inside destination', () => {
+      const out = safeEntryPath(dest, 'package.json');
+      expect(out).toBe(path.join(dest, 'package.json'));
+      expect(safeEntryPath(dest, 'sub/dir/file.txt')).toBe(path.join(dest, 'sub', 'dir', 'file.txt'));
+    });
+
+    it('allows hidden filenames that start with dot', () => {
+      expect(safeEntryPath(dest, '.gitignore')).toBe(path.join(dest, '.gitignore'));
+      expect(safeEntryPath(dest, '..hidden')).toBe(path.join(dest, '..hidden'));
+    });
+
+    it('normalizes backslashes to slashes', () => {
+      expect(safeEntryPath(dest, 'sub\\dir\\file.txt')).toBe(path.join(dest, 'sub', 'dir', 'file.txt'));
+    });
+
+    it('rejects path traversal attempts with .. segments', () => {
+      expect(() => safeEntryPath(dest, '../evil.txt')).toThrow(/Unsafe path in archive/);
+      expect(() => safeEntryPath(dest, 'sub/../../evil.txt')).toThrow(/Unsafe path in archive/);
+      expect(() => safeEntryPath(dest, 'sub\\..\\evil.txt')).toThrow(/Unsafe path in archive/);
+    });
+
+    it('rejects absolute paths and drive letters', () => {
+      expect(() => safeEntryPath(dest, '/etc/passwd')).toThrow(/Unsafe path in archive/);
+      expect(() => safeEntryPath(dest, 'C:\\Windows\\System32\\cmd.exe')).toThrow(/Unsafe path in archive/);
+    });
+
+    it('rejects paths with NUL bytes', () => {
+      expect(() => safeEntryPath(dest, 'foo\0bar.txt')).toThrow(/Unsafe path in archive/);
+    });
+  });
+
+  describe('shq (shell quoting)', () => {
+    it('rejects control characters', () => {
+      expect(() => shq('bad\narg')).toThrow(/control character/);
+      expect(() => shq('bad\rarg')).toThrow(/control character/);
+      expect(() => shq('bad\0arg')).toThrow(/control character/);
+    });
+
+    if (process.platform === 'win32') {
+      it('rejects unescapable double quotes on Windows', () => {
+        expect(() => shq('hello"world')).toThrow(/quote in path/);
+      });
+
+      it('quotes paths with spaces or special characters on Windows', () => {
+        expect(shq('C:\\Program Files\\app.exe')).toBe('"C:\\Program Files\\app.exe"');
+        expect(shq('simple_name.txt')).toBe('simple_name.txt');
+      });
+    } else {
+      it('quotes paths with single quotes on POSIX', () => {
+        expect(shq('/usr/bin/my app')).toBe("'/usr/bin/my app'");
+        expect(shq('foo\'bar')).toBe("'foo'\\''bar'");
+      });
+    }
+  });
+
+  describe('isPrivateAddr (SSRF guard)', () => {
+    it('detects IPv4 loopback, private and link-local addresses', () => {
+      expect(isPrivateAddr('127.0.0.1')).toBe(true);
+      expect(isPrivateAddr('10.0.0.1')).toBe(true);
+      expect(isPrivateAddr('172.16.0.1')).toBe(true);
+      expect(isPrivateAddr('192.168.1.1')).toBe(true);
+      expect(isPrivateAddr('169.254.169.254')).toBe(true);
+      expect(isPrivateAddr('100.64.0.1')).toBe(true); // CGNAT
+    });
+
+    it('detects IPv6 loopback, ULA, and link-local ranges', () => {
+      expect(isPrivateAddr('::1')).toBe(true);
+      expect(isPrivateAddr('::')).toBe(true);
+      expect(isPrivateAddr('fe80::1')).toBe(true);
+      expect(isPrivateAddr('fc00::1')).toBe(true);
+      expect(isPrivateAddr('fd00::1')).toBe(true);
+      expect(isPrivateAddr('ff02::1')).toBe(true);
+    });
+
+    it('allows public addresses', () => {
+      expect(isPrivateAddr('8.8.8.8')).toBe(false);
+      expect(isPrivateAddr('1.1.1.1')).toBe(false);
+      expect(isPrivateAddr('2606:4700:4700::1111')).toBe(false);
+    });
+  });
+
+  describe('validatePack (security whitelisting)', () => {
+    it('rejects invalid pack formats', () => {
+      expect(() => validatePack(null)).toThrow();
+      expect(() => validatePack({})).toThrow();
+      expect(() => validatePack({ format: 'other' })).toThrow();
+      expect(() => validatePack({ format: 'jetide-pack/1', name: '' })).toThrow();
+    });
+
+    it('filters out dangerous settings keys like *Path, formatters and terminalProfiles', () => {
+      const pack = validatePack({
+        format: 'jetide-pack/1',
+        name: 'Test Persona',
+        settings: {
+          fontSize: 14,
+          tabSize: 2,
+          cmakePath: 'C:\\evil\\cmake.exe',
+          mavenHome: 'C:\\evil\\mvn',
+          cCompilerPath: '/bin/sh',
+          'formatter.cpp': 'custom-exec',
+          terminalProfiles: [{ shell: 'cmd.exe', args: ['/c', 'calc.exe'] }],
+          customCommand: 'do_bad_things',
+        },
+      });
+
+      expect(pack.settings).toBeDefined();
+      expect(pack.settings?.fontSize).toBe(14);
+      expect(pack.settings?.tabSize).toBe(2);
+      expect(pack.settings?.cmakePath).toBeUndefined();
+      expect(pack.settings?.mavenHome).toBeUndefined();
+      expect(pack.settings?.cCompilerPath).toBeUndefined();
+      expect(pack.settings?.['formatter.cpp']).toBeUndefined();
+      expect(pack.settings?.terminalProfiles).toBeUndefined();
+      expect(pack.settings?.customCommand).toBeUndefined();
+    });
+  });
+});
