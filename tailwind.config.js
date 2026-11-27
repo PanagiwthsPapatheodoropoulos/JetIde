@@ -13,8 +13,18 @@ export default {
       colors: { jb },
       // `text-white` in this codebase means "strong foreground": make it follow the theme
       textColor: { white: 'rgb(var(--jb-strong) / <alpha-value>)' },
-      keyframes: { fadeIn: { from: { opacity: 0 }, to: { opacity: 1 } } },
-      animation: { 'fade-in': 'fadeIn 150ms ease-out' },
+      keyframes: {
+        fadeIn: { from: { opacity: '0' }, to: { opacity: '1' } },
+        scaleIn: { from: { opacity: '0', transform: 'scale(0.96)' }, to: { opacity: '1', transform: 'scale(1)' } },
+        slideDown: { from: { opacity: '0', transform: 'translateY(-6px)' }, to: { opacity: '1', transform: 'translateY(0)' } },
+        slideUp: { from: { opacity: '0', transform: 'translateY(6px)' }, to: { opacity: '1', transform: 'translateY(0)' } },
+      },
+      animation: {
+        'fade-in': 'fadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'scale-in': 'scaleIn 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'slide-down': 'slideDown 180ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'slide-up': 'slideUp 180ms cubic-bezier(0.16, 1, 0.3, 1)',
+      },
       fontFamily: {
         mono: ['"JetBrains Mono"', 'Consolas', 'monospace'],
         sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'sans-serif'],
