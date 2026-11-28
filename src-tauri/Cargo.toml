@@ -18,10 +18,28 @@ tauri-plugin-deep-link = "2"
 tauri-plugin-window-state = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-updater = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dunce = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tokio-tungstenite = "0.24"
+axum = { version = "0.7", features = ["ws"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+mime_guess = "2"
+portable-pty = "0.8"
+sysinfo = "0.32"
+which = "6"
 getrandom = "0.2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+notify = "6"
+sha1 = "0.10"
+encoding_rs = "0.8"
+chardetng = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
