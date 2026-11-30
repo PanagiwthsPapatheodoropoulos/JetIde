@@ -2,6 +2,7 @@
 
 mod backend;
 mod commands;
+mod server;
 mod security;
 mod state;
 mod targets;
@@ -16,87 +17,90 @@ use std::path::PathBuf;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_window_state::{Builder as WindowState, StateFlags};
 
-fn resolve_app_root(app: &AppHandle) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-
-    // 1. Tauri resource_dir / app
+fn candidate_roots(app: &AppHandle) -> Vec<PathBuf> {
+    let mut c = Vec::new();
     if let Ok(res) = app.path().resource_dir() {
         let simp = dunce::simplified(&res).to_path_buf();
-        candidates.push(simp.join("app"));
-        candidates.push(simp.join("resources").join("app"));
-        candidates.push(simp.clone());
+        c.push(simp.join("app"));
+        c.push(simp.join("resources").join("app"));
+        c.push(simp.clone());
     }
-
-    // 2. Relative to current_exe
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join("app"));
-            candidates.push(exe_dir.join("resources").join("app"));
-            // Sibling JetIDE folder (e.g. running from Desktop alongside JetIDE)
-            candidates.push(exe_dir.join("JetIDE").join("src-tauri").join("resources").join("app"));
-            candidates.push(exe_dir.join("JetIDE").join("src-tauri").join("target").join("release").join("app"));
-            if let Some(target) = exe_dir.parent() {
-                if let Some(src_tauri) = target.parent() {
-                    candidates.push(src_tauri.join("resources").join("app"));
-                    if let Some(repo) = src_tauri.parent() {
-                        candidates.push(repo.to_path_buf());
-                    }
+            c.push(exe_dir.join("app"));
+            c.push(exe_dir.join("resources").join("app"));
+            c.push(exe_dir.join("JetIDE").join("src-tauri").join("resources").join("app"));
+            c.push(exe_dir.join("JetIDE").join("src-tauri").join("target").join("release").join("app"));
+            if let Some(src_tauri) = exe_dir.parent().and_then(|t| t.parent()) {
+                c.push(src_tauri.join("resources").join("app"));
+                if let Some(repo) = src_tauri.parent() {
+                    c.push(repo.to_path_buf());
                 }
             }
         }
     }
+    c
+}
 
-    // (no machine-specific absolute paths)
+/// Legacy Node backend root (contains dist-server/index.js). None = pure Rust mode.
+fn resolve_app_root(app: &AppHandle) -> Option<PathBuf> {
+    candidate_roots(app)
+        .into_iter()
+        .find(|r| r.join("dist-server").join("index.js").is_file() || r.join("dist-server").join("index.mjs").is_file())
+}
 
-    for root in candidates {
-        let e1 = root.join("dist-server").join("index.js");
-        let e2 = root.join("dist-server").join("index.mjs");
-        if e1.is_file() || e2.is_file() {
-            return Some(root);
-        }
-    }
-    None
+/// Built UI (contains index.html), independent of the legacy backend.
+fn resolve_static_dir(app: &AppHandle) -> Option<PathBuf> {
+    candidate_roots(app).into_iter().flat_map(|r| [r.join("dist"), r.join("..").join("dist")]).find(|d| d.join("index.html").is_file())
 }
 
 fn start_backend(app: &AppHandle, sh: &Arc<Shared>, port: u16) -> Result<(), String> {
-    backend::log(&format!("start_backend called with port {}", port));
-    let root = resolve_app_root(app).ok_or_else(|| {
-        let msg = "dist-server/index.js not found - backend resources could not be located. Run `npm run tauri:build`.".to_string();
-        backend::log(&msg);
-        msg
-    })?;
-    backend::log(&format!("start_backend: resolve_app_root = {:?}", root));
-    let entry = ["index.js", "index.mjs"]
-        .iter()
-        .map(|f| root.join("dist-server").join(f))
-        .find(|p| p.exists())
-        .ok_or_else(|| {
-            let msg = "dist-server/index.js not found".to_string();
-            backend::log(&msg);
-            msg
-        })?;
-    backend::log(&format!("start_backend: entry = {:?}", entry));
-    let static_dir = if root.join("dist").exists() {
-        root.join("dist")
-    } else {
-        root.join("..").join("dist")
+    backend::log(&format!("start_backend: public port {port}"));
+    let static_dir = resolve_static_dir(app).ok_or("dist/index.html not found - run `npm run tauri:build`.")?;
+
+    // 1. legacy Node services (LSP, git, run, db ...) on an internal port, only if shipped
+    let legacy_port = match resolve_app_root(app) {
+        Some(root) => {
+            let entry = ["index.js", "index.mjs"].iter().map(|f| root.join("dist-server").join(f)).find(|p| p.exists()).ok_or("dist-server entry missing")?;
+            let lp = backend::ephemeral_port();
+            backend::supervise(app.clone(), sh.clone(), backend::Config {
+                node: backend::find_node(),
+                entry,
+                cwd: root,
+                port: lp,
+                secret_key: security::load_master_key(),
+                mark: format!("@@JETIDE-{}@@", security::random_hex(8)),
+                extra_env: backend::login_shell_env(),
+            });
+            if !backend::wait_until_up("127.0.0.1", lp, Duration::from_secs(30)) {
+                return Err("The legacy service layer did not start.\nSee ~/.jetide/logs/backend.log".into());
+            }
+            Some(lp)
+        }
+        None => {
+            backend::log("no dist-server found: running pure-Rust endpoints only");
+            None
+        }
     };
-    let node_path = backend::find_node();
-    backend::log(&format!("start_backend: find_node = {:?}", node_path));
-    let secret_key = security::load_master_key();
-    backend::log(&format!("start_backend: load_master_key ok (len={})", secret_key.len()));
-    let cfg = backend::Config {
-        node: node_path,
-        entry,
+
+    // 2. the public Rust server
+    let http = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+    let node = server::node::NodeLink { http: http.clone(), port: legacy_port, token: sh.session_token.clone(), key: sh.internal_key.clone() };
+    server::attach_watch_sink(sh, &node);
+    let ctx = Arc::new(server::Ctx {
+        token: sh.session_token.clone(),
+        legacy_port,
         static_dir,
-        cwd: root,
-        port,
-        secret_key,
-        mark: format!("@@JETIDE-{}@@", security::random_hex(8)),
-        extra_env: backend::login_shell_env(),
-    };
-    backend::supervise(app.clone(), sh.clone(), cfg);
-    Ok(())
+        http,
+        node,
+        store: server::store::Store::load(),
+        trust: sh.trust.clone(),
+        watch: sh.watch.clone(),
+        locks: server::fileio::PathLocks::default(),
+        shared: sh.clone(),
+        app: app.clone(),
+    });
+    server::spawn(ctx, port)
 }
 
 fn boot(app: AppHandle, sh: Arc<Shared>) {

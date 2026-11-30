@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tauri::Url;
 
 use crate::targets::Requested;
@@ -45,6 +45,12 @@ pub struct Shared {
     pub pending: Mutex<Vec<Requested>>,
     pub win_seq: AtomicU32,
     pub close_seq: AtomicU64,
+    /// shared with the Rust server; kept in sync with the legacy Node layer until that layer is gone
+    pub trust: Arc<crate::server::trust::Trust>,
+    /// per-launch secret of the Rust -> Node internal endpoints
+    pub internal_key: String,
+    /// native workspace watcher (own writes announced by Node arrive through `trust-sync` op "own-write")
+    pub watch: Arc<crate::server::watch::Watcher>,
 }
 
 impl Shared {
@@ -66,6 +72,9 @@ impl Shared {
             pending: Mutex::new(Vec::new()),
             win_seq: AtomicU32::new(0),
             close_seq: AtomicU64::new(0),
+            trust: Arc::new(crate::server::trust::Trust::load()),
+            internal_key: crate::security::random_hex(16),
+            watch: crate::server::watch::Watcher::new(),
         }
     }
 

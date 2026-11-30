@@ -32,6 +32,12 @@ const INIT_JS: &str = r#"
   };
   document.addEventListener('click', onClick, true);
   document.addEventListener('auxclick', onClick, true);
+  document.addEventListener('contextmenu', (e) => {
+    if (e.defaultPrevented) return;
+    const t = e.target && e.target.closest ? e.target : null;
+    if (t && t.closest('input, textarea, [contenteditable="true"], .select-text, pre, code')) return;
+    e.preventDefault();
+  });
 })();
 "#;
 

@@ -59,6 +59,7 @@ pub fn window_close_ack(w: WebviewWindow, sh: Sh) {
 pub fn window_confirm_close(w: WebviewWindow, sh: Sh) {
     if windows::from_ide(&sh, &w) {
         lk(&sh.closing).remove(w.label());
+        let _ = w.hide();
         let _ = w.destroy(); // the renderer checked unsaved work and agreed
     }
 }
@@ -116,3 +117,4 @@ pub fn open_external(app: AppHandle, w: WebviewWindow, sh: Sh, url: String) {
         windows::open_external(&app, &url);
     }
 }
+

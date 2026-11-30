@@ -16,7 +16,7 @@ pub struct Config {
     pub node: PathBuf,
     pub entry: PathBuf,
     pub cwd: PathBuf,
-    pub static_dir: PathBuf,
+    /// internal loopback port of the legacy Node backend (the public port belongs to the Rust server)
     pub port: u16,
     pub secret_key: String,
     pub extra_env: Vec<(String, String)>,
@@ -41,6 +41,11 @@ pub fn fatal(app: &AppHandle, msg: &str) {
 }
 
 // ------------------------------------------------------------------ helpers
+/// OS-assigned free loopback port (for the internal legacy backend).
+pub fn ephemeral_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()).unwrap_or(0)
+}
+
 pub fn free_port(preferred: u16) -> u16 {
     if TcpListener::bind(("127.0.0.1", preferred)).is_ok() {
         return preferred;
@@ -192,7 +197,7 @@ pub fn send(sh: &Shared, msg: &Value) {
     }
 }
 
-fn confirm_grant(app: &AppHandle, sh: &Shared, path: &str) -> bool {
+pub fn confirm_grant(app: &AppHandle, sh: &Shared, path: &str) -> bool {
     let p = security::resolve_path(Path::new(path));
     if security::is_approved(sh, &p) {
         return true;
@@ -225,6 +230,17 @@ fn handle_message(app: &AppHandle, sh: &Arc<Shared>, raw: &str) {
     let Ok(v) = serde_json::from_str::<Value>(raw) else { return };
     match v.get("type").and_then(Value::as_str) {
         Some("open-remote") => open_remote(app, sh, &v),
+        Some("trust-sync") => {
+            if let (Some(op), Some(p)) = (v.get("op").and_then(Value::as_str), v.get("path").and_then(Value::as_str)) {
+                if p.len() <= 20_000 {
+                    if op == "own-write" {
+                        sh.watch.note_own_write(Path::new(p)); // Node wrote this file itself: the editor already knows
+                    } else {
+                        sh.trust.apply_sync(op, p); // active / known / grant / revoke / opened / allow / excludes
+                    }
+                }
+            }
+        }
         Some("confirm-grant") => {
             let (Some(id), Some(path)) = (v.get("id").and_then(Value::as_str), v.get("path").and_then(Value::as_str)) else { return };
             if path.len() > 4096 {
@@ -271,11 +287,10 @@ fn spawn_child(cfg: &Config, sh: &Shared) -> std::io::Result<std::process::Child
         .current_dir(&cfg.cwd)
         .envs(cfg.extra_env.iter().map(|(k, v)| (k, v)))
         .env("JETIDE_PORT", cfg.port.to_string())
-        .env("JETIDE_SERVE_UI", "1")
-        .env("JETIDE_STATIC_DIR", &cfg.static_dir)
-        .env("JETIDE_TOKEN", &sh.session_token)
+        .env("JETIDE_TOKEN", &sh.session_token) // same token: the Rust proxy injects it as X-JetIDE-Token
         .env("JETIDE_STRICT_TOKEN", "1")
         .env("JETIDE_SECRET_KEY", &cfg.secret_key)
+        .env("JETIDE_INTERNAL_KEY", &sh.internal_key)
         .env("JETIDE_HOST_STDIO", "1")
         .env("JETIDE_HOST_MARK", &cfg.mark)
         .stdin(Stdio::piped())
@@ -297,7 +312,7 @@ fn spawn_child(cfg: &Config, sh: &Shared) -> std::io::Result<std::process::Child
 pub fn supervise(app: AppHandle, sh: Arc<Shared>, cfg: Config) {
     let _ = std::thread::Builder::new().name("jetide-backend".into()).spawn(move || {
         let mut crashes: Vec<Instant> = Vec::new();
-        log(&format!("supervise starting: node={:?}, entry={:?}, cwd={:?}, static_dir={:?}, port={}", cfg.node, cfg.entry, cfg.cwd, cfg.static_dir, cfg.port));
+        log(&format!("supervise starting legacy backend: node={:?}, entry={:?}, cwd={:?}, internal port={}", cfg.node, cfg.entry, cfg.cwd, cfg.port));
         loop {
             if sh.quitting.load(Ordering::SeqCst) {
                 log("supervise: quitting");
