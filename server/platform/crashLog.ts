@@ -8,15 +8,26 @@ const MAX_BYTES = 1024 * 1024;
 let queue: string[] = [];
 let flushTimer: NodeJS.Timeout | null = null;
 let flushing = false;
+let logSize = -1;
 
-function rotateIfNeeded(): void {
-  try { if (fs.statSync(LOG_FILE).size > MAX_BYTES) fs.renameSync(LOG_FILE, LOG_FILE + '.1'); } catch {}
+function initLogSize(): void {
+  if (logSize >= 0) return;
+  try { logSize = fs.statSync(LOG_FILE).size; } catch { logSize = 0; }
+}
+
+function rotateIfNeeded(addedBytes: number): void {
+  initLogSize();
+  if (logSize + addedBytes > MAX_BYTES) {
+    try { fs.renameSync(LOG_FILE, LOG_FILE + '.1'); } catch {}
+    logSize = 0;
+  }
+  logSize += addedBytes;
 }
 function flushSync(): void {
   if (!queue.length) return;
   const data = queue.join('');
   queue = [];
-  try { fs.mkdirSync(DIR, { recursive: true }); rotateIfNeeded(); fs.appendFileSync(LOG_FILE, data); } catch {}
+  try { fs.mkdirSync(DIR, { recursive: true }); rotateIfNeeded(Buffer.byteLength(data)); fs.appendFileSync(LOG_FILE, data); } catch {}
 }
 async function flush(): Promise<void> {
   flushTimer = null;
@@ -26,7 +37,7 @@ async function flush(): Promise<void> {
   queue = [];
   try {
     await fs.promises.mkdir(DIR, { recursive: true });
-    rotateIfNeeded();
+    rotateIfNeeded(Buffer.byteLength(data));
     await fs.promises.appendFile(LOG_FILE, data);
   } catch {} finally {
     flushing = false;

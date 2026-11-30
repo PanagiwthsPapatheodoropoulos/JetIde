@@ -64,10 +64,17 @@ export function getServerKey(language: string, workspacePath: string): string {
 export const langKeyOf = (language: string) => getServerKey(language, '').split(':')[0];
 
 const TRUST_FILE = path.join(os.homedir(), '.jetide', 'trusted-workspaces.json');
+let trustCache: { t: number; set: Set<string> } | null = null;
+
 function loadTrustedFolders(): Set<string> {
+  if (trustCache && Date.now() - trustCache.t < 2000) return trustCache.set;
   try {
     const list = JSON.parse(fs.readFileSync(TRUST_FILE, 'utf8'));
-    if (Array.isArray(list)) return new Set(list.map((p: string) => path.resolve(p)));
+    if (Array.isArray(list)) {
+      const set = new Set(list.map((p: string) => path.resolve(p)));
+      trustCache = { t: Date.now(), set };
+      return set;
+    }
   } catch {}
   return new Set();
 }
@@ -79,11 +86,13 @@ export function isFolderTrusted(wsPath?: string): boolean {
 }
 export function setFolderTrusted(wsPath: string, trusted = true): void {
   const p = path.resolve(wsPath);
+  trustCache = null;
   const current = loadTrustedFolders();
   if (trusted) current.add(p); else current.delete(p);
   try {
     fs.mkdirSync(path.dirname(TRUST_FILE), { recursive: true });
     fs.writeFileSync(TRUST_FILE, JSON.stringify([...current], null, 2), 'utf8');
+    trustCache = { t: Date.now(), set: current };
   } catch {}
 }
 

@@ -21,9 +21,23 @@ import {
   editorConfigFor,
 } from '../../core/fsHelpers';
 import { readTextFile, decodeBuffer } from '../../fs/fileIO';
+import { openPreviewFile } from '../../platform/platform';
 import { recordSnapshot, ensureBaseline } from '../../fs/localHistory';
 import { watchRoot, watchDirectory } from '../../fs/workspaceWatch';
 import { warmupWorkspace, notifyWatchedFiles, notifyDocumentSaved, updateJavaProjectConfig } from '../../lsp/lspManager';
+
+export const RAW_MIME_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.pdf': 'application/pdf',
+};
 
 export async function handleFsFileIoRoutes({ res, url, pathname, getBody }: RouteContext): Promise<boolean> {
   // Filesystem Endpoints
@@ -112,34 +126,55 @@ export async function handleFsFileIoRoutes({ res, url, pathname, getBody }: Rout
       return true;
     }
     const ext = path.extname(filePath).toLowerCase();
-    const mimeTypes: Record<string, string> = {
-      '.png': 'image/png',
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.gif': 'image/gif',
-      '.webp': 'image/webp',
-      '.svg': 'image/svg+xml',
-      '.ico': 'image/x-icon',
-      '.bmp': 'image/bmp',
-      '.avif': 'image/avif',
-    };
-    const contentType = mimeTypes[ext];
+    const contentType = RAW_MIME_TYPES[ext];
     if (!contentType) {
       res.writeHead(403);
-      res.end('Only image preview is supported on raw endpoint');
+      res.end('Only image and PDF preview is supported on raw endpoint');
       return true;
     }
-    res.writeHead(200, {
+    const headers: Record<string, string | number> = {
       'Content-Type': contentType,
       'Content-Length': stat.size,
       'Cache-Control': 'no-cache',
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
-    });
+      'Content-Disposition': 'inline',
+      'Content-Security-Policy':
+        ext === '.pdf'
+          ? "default-src 'self' 'unsafe-inline' blob: data:; object-src 'self' blob:"
+          : "default-src 'none'; style-src 'unsafe-inline'",
+    };
+    res.writeHead(200, headers);
     const stream = fs.createReadStream(filePath);
     stream.on('error', () => { try { res.destroy(); } catch {} });
     res.on('close', () => { try { stream.destroy(); } catch {} });
     stream.pipe(res);
+    return true;
+  }
+
+  if (pathname === '/api/fs/open-external') {
+    const body = await getBody();
+    const filePath = typeof body.path === 'string' ? body.path : '';
+    if (!filePath) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ success: false, error: 'path is required' }));
+      return true;
+    }
+    assertReadable(filePath);
+    if (!(await exists(filePath))) {
+      res.writeHead(404);
+      res.end(JSON.stringify({ success: false, error: 'File not found' }));
+      return true;
+    }
+    const stat = await fs.promises.stat(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    if (stat.isDirectory() || !RAW_MIME_TYPES[ext]) {
+      res.writeHead(403);
+      res.end(JSON.stringify({ success: false, error: 'Only previewable document and image files can be opened externally' }));
+      return true;
+    }
+    openPreviewFile(filePath);
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true }));
     return true;
   }
 

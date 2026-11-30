@@ -15,6 +15,7 @@ import {
 } from '../../core/state';
 import { userNameCache } from '../../services/gitService';
 import { setUserExcludes } from '../../fs/excludes';
+import { syncToHost } from '../../platform/hostSync';
 import { detectShells, openExternal } from '../../platform/platform';
 import { resolveOnPathSync, resolveOnPathAsync, invalidateJavaRuntimeCache } from '../../lspBootstrap/lspBootstrap';
 import { warmupWorkspace, resetLspFailures, restartLanguageServers, setLspIdleMinutes } from '../../lsp/lspManager';
@@ -31,7 +32,15 @@ export async function handleEnvAndThemeRoutes({ res, url, pathname, getBody }: R
   // first-run environment check
   if (pathname === '/api/env/check') {
     const probe = async (id: string, label: string, cmd: string, args: string[], need: string) => {
-      const bin = id === 'git' && userSettings.gitPath ? userSettings.gitPath : await resolveOnPathAsync(cmd);
+      let bin = await resolveOnPathAsync(cmd);
+      if (id === 'git' && userSettings.gitPath) bin = userSettings.gitPath;
+      else if (id === 'python' && userSettings.pythonPath) bin = userSettings.pythonPath;
+      else if (id === 'java' && userSettings.javaPath) {
+        const j = fs.existsSync(userSettings.javaPath) && fs.statSync(userSettings.javaPath).isFile()
+          ? userSettings.javaPath
+          : path.join(userSettings.javaPath, 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
+        if (fs.existsSync(j)) bin = j;
+      }
       if (!bin) return { id, label, need, ok: false };
       const sp = resolveSpawn(bin, args);
       const out = await new Promise<string>((resolve) =>
@@ -76,25 +85,34 @@ export async function handleEnvAndThemeRoutes({ res, url, pathname, getBody }: R
   }
 
   if (pathname === '/api/settings') {
-    const b = await getBody();
+    const rawBody = await getBody();
+    const b = rawBody && typeof rawBody === 'object' ? rawBody : {};
+    const has = (k: string) => Object.prototype.hasOwnProperty.call(b, k);
     const clean = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
     const prevJava = userSettings.javaPath;
     const prevPython = userSettings.pythonPath;
     const prevCc = userSettings.cCompilerPath;
-    const idle = Number(b.lspIdleMinutes);
-    if (b.lspIdleMinutes !== undefined && Number.isFinite(idle) && idle >= 0) setLspIdleMinutes(idle);
-    userSettings.pythonPath = clean(b.pythonPath);
-    userSettings.javaPath = clean(b.javaPath);
-    userSettings.gitPath = clean(b.gitPath);
+    if (has('lspIdleMinutes')) {
+      const idle = Number(b.lspIdleMinutes);
+      if (b.lspIdleMinutes !== undefined && Number.isFinite(idle) && idle >= 0) setLspIdleMinutes(idle);
+    }
+    if (has('pythonPath')) userSettings.pythonPath = clean(b.pythonPath);
+    if (has('javaPath')) userSettings.javaPath = clean(b.javaPath);
+    if (has('gitPath')) userSettings.gitPath = clean(b.gitPath);
     const existingPath = (v: unknown) => { const s = clean(v); return s && fs.existsSync(s) ? s : undefined; };
-    userSettings.mavenHome = existingPath(b.mavenHome);
-    userSettings.cmakePath = existingPath(b.cmakePath);
-    userSettings.cCompilerPath = existingPath(b.cCompilerPath);
-    userSettings.formatters = sanitizeFormatters(b.formatters);
-    setUserTerminalProfiles(b.terminalProfiles);
+    if (has('mavenHome')) userSettings.mavenHome = existingPath(b.mavenHome);
+    if (has('cmakePath')) userSettings.cmakePath = existingPath(b.cmakePath);
+    if (has('cCompilerPath')) userSettings.cCompilerPath = existingPath(b.cCompilerPath);
+    if (has('formatters')) userSettings.formatters = sanitizeFormatters(b.formatters);
+    if (has('terminalProfiles')) setUserTerminalProfiles(b.terminalProfiles);
     setDebugToolchain(cppToolchain());
     applyToolPath();
-    if (b.excludedFolders !== undefined) { setUserExcludes(String(b.excludedFolders).split(/[,\n]/)); fileListCache.clear(); }
+    if (b.excludedFolders !== undefined) {
+      const raw = String(b.excludedFolders);
+      setUserExcludes(raw.split(/[,\n]/));
+      syncToHost('excludes', raw);            // the native tree + watcher use the same list
+      fileListCache.clear();
+    }
     process.env.JETIDE_GIT_PATH = userSettings.gitPath || '';
     userNameCache.clear();
     process.env.JETIDE_JAVA_HOME = userSettings.javaPath || '';

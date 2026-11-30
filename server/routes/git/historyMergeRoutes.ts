@@ -151,9 +151,11 @@ export async function handleGitHistoryMergeRoutes({ res, url, pathname, getBody 
       }
     }
     if (!statSummary) statSummary = (await runGitResult(['show', '--shortstat', '--format=', commitHash], gitDir)).out.trim();
+    const parentR = await runGitResult(['rev-parse', '--verify', `${commitHash}^`], gitDir);
+    const parent = parentR.ok ? parentR.out.trim() : null;
 
     res.writeHead(200);
-    res.end(JSON.stringify({ success: true, files, stat: statSummary }));
+    res.end(JSON.stringify({ success: true, files, stat: statSummary, parent }));
     return true;
   }
 

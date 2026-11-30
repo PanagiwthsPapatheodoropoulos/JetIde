@@ -8,10 +8,10 @@ export function buildCsp(o: { dev?: boolean; header?: boolean } = {}): string {
     "font-src 'self' data:",
     "connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:* ipc: http://ipc.localhost",
     "worker-src 'self' blob:",
-    "object-src 'none'",
+    "object-src 'self' blob:",
     "base-uri 'self'",
     "form-action 'none'",
-    "frame-src 'self'",
+    "frame-src 'self' blob: data:",
   ];
   if (o.header) parts.push("frame-ancestors 'none'");            // not allowed in <meta>
   return parts.join('; ');

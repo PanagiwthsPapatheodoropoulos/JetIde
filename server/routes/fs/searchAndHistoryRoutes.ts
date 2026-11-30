@@ -2,6 +2,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as zlib from 'zlib';
+import { promisify } from 'util';
+const gzipAsync = promisify(zlib.gzip);
 import type { RouteContext } from '../routeContext';
 import {
   defaultDesktopDir,
@@ -13,6 +15,7 @@ import {
 } from '../../core/state';
 import {
   isBroadRoot,
+  isSensitiveLocation,
   grantRoot,
   loadRecent,
   assertTrusted,
@@ -104,6 +107,11 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
     let target = path.resolve(url.searchParams.get('path') || home);
     while (!(await isDirAsync(target)) && path.dirname(target) !== target) target = path.dirname(target);   // deleted folder: nearest existing parent
     if (!(await isDirAsync(target))) target = home;
+    if (isSensitiveLocation(target)) {
+      res.writeHead(403);
+      res.end(JSON.stringify({ success: false, error: 'Access to sensitive system or credential directory is denied' }));
+      return true;
+    }
 
     let dirents: fs.Dirent[] = [];
     try { dirents = await fs.promises.readdir(target, { withFileTypes: true }); } catch {}
@@ -197,6 +205,11 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
         res.end(JSON.stringify({ success: true, dir, token, suggestions: [] }));
         return true;
       }
+    }
+    if (isSensitiveLocation(dir)) {
+      res.writeHead(403);
+      res.end(JSON.stringify({ success: false, error: 'Access to sensitive system or credential directory is denied' }));
+      return true;
     }
 
     const HIDE = new Set(['node_modules', '$RECYCLE.BIN', 'System Volume Information', '.git']);
@@ -356,8 +369,9 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
     const root = url.searchParams.get('path') || '';
     const q = (url.searchParams.get('q') || '').toLowerCase();
     const out: Array<{ name: string; kind: string; filePath: string; line: number; column: number; rank: number }> = [];
-    if (root && q && fs.existsSync(root) && !isBroadRoot(root)) {
+    if (root) {
       assertTrusted(root, 'search symbols in');
+      if (q && fs.existsSync(root) && !isBroadRoot(root)) {
       const rank = (n: string) => { const l = n.toLowerCase(); return l === q ? 0 : l.startsWith(q) ? 1 : l.includes(q) ? 2 : -1; };
       const seen = new Set<string>();
       // 1) real servers (any language that has one)
@@ -380,6 +394,7 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
         if (out.length > 400) break;
       }
       out.sort((a, b) => a.rank - b.rank || a.name.length - b.name.length);
+      }
     }
     res.writeHead(200);
     res.end(JSON.stringify({ success: true, symbols: out.slice(0, 50) }));
@@ -391,8 +406,9 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
     const q = (url.searchParams.get('q') || '').trim();
     const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
     let out: Array<{ name: string; path: string }> = [];
-    if (root && fs.existsSync(root) && !isBroadRoot(root)) {
+    if (root) {
       assertTrusted(root, 'list files in');
+      if (fs.existsSync(root) && !isBroadRoot(root)) {
       const files = await listFilesAsync(root);
       let rows = findRows.get(root);
       if (!rows || rows.src !== files) {
@@ -412,6 +428,7 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
         hits.sort((a, b) => b.s - a.s || items[a.i].name.localeCompare(items[b.i].name));
         out = hits.slice(0, limit).map(({ i }) => ({ name: items[i].name, path: items[i].path }));
       }
+      }
     }
     res.writeHead(200);
     res.end(JSON.stringify({ success: true, files: out }));
@@ -421,14 +438,16 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
   if (pathname === '/api/fs/list-files') {
     const root = url.searchParams.get('path') || '';
     let files: string[] = [];
-    if (root && fs.existsSync(root) && !isBroadRoot(root)) {
+    if (root) {
       assertTrusted(root, 'list files in');
+      if (fs.existsSync(root) && !isBroadRoot(root)) {
       const hit = fileListCache.get(root);
       if (hit && Date.now() - hit.t < 3_000) files = hit.files;
       else {
         files = (await listFilesAsync(root)).slice(0, 50000);
         if (fileListCache.size > 20) fileListCache.clear();
         fileListCache.set(root, { t: Date.now(), files });
+      }
       }
     }
     const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
@@ -437,7 +456,7 @@ export async function handleFsSearchAndHistoryRoutes({ req, res, url, pathname, 
     const body = Buffer.from(JSON.stringify({ success: true, files: page, total: files.length, hasMore: offset + limit < files.length }));
     if (body.length > 8192 && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
       res.writeHead(200, { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
-      res.end(zlib.gzipSync(body));
+      res.end(await gzipAsync(body));
     } else {
       res.writeHead(200);
       res.end(body);

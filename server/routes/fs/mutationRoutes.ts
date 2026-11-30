@@ -36,6 +36,7 @@ import { snapshotExisting } from '../../fs/localHistory';
 import { planMove, makeMapper } from '../../refactor/refactorEngine';
 import { ensureCfr, findJavaRuntime } from '../../lspBootstrap/lspBootstrap';
 import { notifyWatchedFiles } from '../../lsp/lspManager';
+import { syncToHost } from '../../platform/hostSync';
 
 export async function handleFsMutationRoutes({ res, url, pathname, getBody }: RouteContext): Promise<boolean> {
   // Decompile an arbitrary .class file with CFR (downloaded once from Maven Central, checksum-verified)
@@ -125,6 +126,7 @@ export async function handleFsMutationRoutes({ res, url, pathname, getBody }: Ro
           grantedPaths.delete(gp);
         }
       }
+      syncToHost('revoke', targetPath);
       notifyWatchedFiles([{ path: targetPath, type: 3 }]);
     }
     res.writeHead(200);

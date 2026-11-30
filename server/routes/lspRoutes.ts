@@ -67,6 +67,7 @@ import { jdkImportCandidates } from '../languageEngine/libraryClassResolver';
 import { allowRead } from '../security/trustStore';
 import { notice } from '../platform/crashLog';
 import { externalFormat } from '../projects/formatters';
+import { syncToHost } from '../platform/hostSync';
 
 export async function handleLspRoutes({ res, url, pathname, getBody }: RouteContext): Promise<boolean> {
   if (!pathname.startsWith('/api/lsp/')) {
@@ -98,7 +99,7 @@ export async function handleLspRoutes({ res, url, pathname, getBody }: RouteCont
     if (typeof workspacePath === 'string' && workspacePath) {
       const ws = assertTrusted(workspacePath, 'warm up');   // this assignment feeds trustedRoots(): it must not widen trust by itself
       setActiveWorkspace(ws);
-      if (!isBroadRoot(ws)) { rememberWorkspace(ws); knownWorkspaces.add(ws); }
+      if (!isBroadRoot(ws)) { rememberWorkspace(ws); knownWorkspaces.add(ws); syncToHost('known', ws); }
     }
     const languages = typeof workspacePath === 'string' ? warmupWorkspace(workspacePath, eager !== false) : [];
     if (languages.includes('java')) void jdkImportCandidates('Object');   // spawns `jar tf src.zip`: only worth it for Java projects

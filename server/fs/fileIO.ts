@@ -22,7 +22,7 @@ const MAGIC: number[][] = [
   [0x50, 0x4b, 0x03, 0x04], [0x1f, 0x8b], [0x7f, 0x45, 0x4c, 0x46], [0x4d, 0x5a], [0xca, 0xfe, 0xba, 0xbe], [0x00, 0x61, 0x73, 0x6d],
 ];
 /** NUL anywhere in a head / middle / tail sample, a known magic number, or mostly control characters. */
-function looksBinary(buf: Buffer): boolean {
+export function looksBinary(buf: Buffer): boolean {
   if (MAGIC.some((m) => m.every((b, i) => buf[i] === b))) return true;
   const mid = Math.max(0, (buf.length >> 1) - 2048);
   const samples = [buf.subarray(0, 8192), buf.subarray(mid, mid + 4096), buf.subarray(Math.max(0, buf.length - 4096))];

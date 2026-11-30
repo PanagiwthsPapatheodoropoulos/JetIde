@@ -17,6 +17,7 @@ import {
   type GitResult,
   runGitWithInput,
   runGitResult,
+  runGitBuffer,
   runGitWithPathspec,
   runGit,
   execGit,
@@ -28,7 +29,8 @@ import {
 import { killProcessTree } from '../../platform/platform';
 import { isExcludedDir } from '../../fs/excludes';
 import { secretOk, askClient, answerPrompt } from '../../security/gitAuth';
-import { readTextFile } from '../../fs/fileIO';
+import { looksBinary, readTextFile } from '../../fs/fileIO';
+import { RAW_MIME_TYPES } from '../fs/fileIoRoutes';
 import { snapshotExisting } from '../../fs/localHistory';
 import { refreshDiskDocs, notifyWatchedFiles } from '../../lsp/lspManager';
 import { moveToTrash } from '../../core/fsHelpers';
@@ -316,11 +318,42 @@ export async function handleGitBasicRoutes({ req, res, url, pathname, getBody }:
 
     try {
       assertRef(ref);
-      const headR = await runGitResult(['show', `${ref}:${relPath}`], gitDir);
-      const existsInHead = headR.ok;
-      const cleanHeadContent = headR.ok ? headR.out : '';
-
       const absPath = path.isAbsolute(filePath) ? filePath : path.resolve(gitDir, relPath);
+      const ext = path.extname(relPath).toLowerCase();
+      const headBufR = await runGitBuffer(['show', `${ref}:${relPath}`], gitDir);
+      const existsInHead = headBufR.ok;
+      const headIsBinary = existsInHead && (Boolean(RAW_MIME_TYPES[ext]) || looksBinary(headBufR.buf));
+
+      let localBuf: Buffer | null = null;
+      let localExists = false;
+      try {
+        if (await exists(absPath)) {
+          const st = await fs.promises.stat(absPath);
+          if (st.isFile()) {
+            localExists = true;
+            localBuf = await fs.promises.readFile(absPath);
+          }
+        }
+      } catch {}
+      const localIsBinary = Boolean(localBuf && (Boolean(RAW_MIME_TYPES[ext]) || looksBinary(localBuf)));
+
+      if (headIsBinary || localIsBinary) {
+        const hasDiff = !existsInHead || !localBuf || Buffer.compare(headBufR.buf, localBuf) !== 0;
+        res.writeHead(200);
+        res.end(JSON.stringify({
+          success: true,
+          existsInHead,
+          isBinary: true,
+          localExists,
+          headBytes: existsInHead ? headBufR.buf.length : 0,
+          localBytes: localBuf ? localBuf.length : 0,
+          content: '',
+          hasDiff,
+        }));
+        return true;
+      }
+
+      const cleanHeadContent = existsInHead ? headBufR.buf.toString('utf8') : '';
       const localContent = (await readTextFile(absPath))?.text ?? '';
       const hasDiff = !existsInHead || (cleanHeadContent !== localContent);
 
@@ -328,12 +361,67 @@ export async function handleGitBasicRoutes({ req, res, url, pathname, getBody }:
       res.end(JSON.stringify({
         success: true,
         existsInHead,
+        localExists,
+        isBinary: false,
         content: cleanHeadContent,
         hasDiff,
       }));
     } catch (err: any) {
       res.writeHead(200);
       res.end(JSON.stringify({ success: false, existsInHead: false, content: '', error: err.message }));
+    }
+    return true;
+  }
+
+  if (pathname === '/api/git/raw-at-head') {
+    const repoPath = url.searchParams.get('path') || defaultDesktopDir;
+    const filePath = url.searchParams.get('file') || '';
+    const ref = url.searchParams.get('ref') || 'HEAD';
+    const gitDir = findGitRoot(repoPath);
+    if (!gitDir) {
+      res.writeHead(404);
+      res.end('Repository not found');
+      return true;
+    }
+    assertTrustedRepo(gitDir, 'preview revision in');
+    let relPath = path.isAbsolute(filePath) ? path.relative(gitDir, filePath) : filePath;
+    relPath = relPath.replace(/\\/g, '/');
+    const absCheck = path.resolve(gitDir, relPath);
+    if (!insidePath(gitDir, absCheck) || absCheck === path.resolve(gitDir)) {
+      res.writeHead(403);
+      res.end('Forbidden path');
+      return true;
+    }
+    const ext = path.extname(relPath).toLowerCase();
+    const contentType = RAW_MIME_TYPES[ext];
+    if (!contentType) {
+      res.writeHead(403);
+      res.end('Unsupported binary preview format');
+      return true;
+    }
+    try {
+      assertRef(ref);
+      const headBufR = await runGitBuffer(['show', `${ref}:${relPath}`], gitDir);
+      if (!headBufR.ok) {
+        res.writeHead(404);
+        res.end('Revision not found');
+        return true;
+      }
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': headBufR.buf.length,
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'inline',
+        'Content-Security-Policy':
+          ext === '.pdf'
+            ? "default-src 'self' 'unsafe-inline' blob: data:; object-src 'self' blob:"
+            : "default-src 'none'; style-src 'unsafe-inline'",
+      });
+      res.end(headBufR.buf);
+    } catch {
+      res.writeHead(400);
+      res.end('Invalid git ref');
     }
     return true;
   }

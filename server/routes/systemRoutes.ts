@@ -1,17 +1,25 @@
 import * as path from 'path';
 import type { RouteContext } from './routeContext';
-import { windowWs, registerWindow } from '../core/state';
+import * as fs from 'fs';
+import { windowWs, registerWindow, grantedPaths, setActiveWorkspace, workspaceOf, broadcastDiag } from '../core/state';
 import {
   assertTrusted,
   assertWritable,
   dcTrusted,
   dcTrust,
   devContainerFingerprint,
+  realpathLoose,
+  markOpenedFromHost,
+  isBroadRoot,
+  rememberWorkspace,
 } from '../core/security';
+import { internalOk } from '../platform/hostSync';
 import { SESSION_TOKEN } from '../security/auth';
 import { applyStoreChanges, getStoreValues, getStoreStamps } from '../platform/settingsStore';
 import { saveJournal, listJournal, clearJournal } from '../fs/recovery';
-import { pruneServersOutside } from '../lsp/lspManager';
+import {
+  pruneServersOutside, setFolderTrusted, warmupWorkspace, notifyWatchedFiles, notifyDocumentSaved, updateJavaProjectConfig,
+} from '../lsp/lspManager';
 import { logLine, notice } from '../platform/crashLog';
 import { connectSsh, parseRemoteTarget } from '../remote/remote';
 import { upDevContainer, downDevContainer, devContainerStatus } from '../projects/devcontainer';
@@ -25,6 +33,62 @@ export async function handleSystemRoutes(ctx: RouteContext): Promise<boolean> {
     res.writeHead(200);
     res.end('{"success":true}');
     return true;
+  }
+
+  // Rust (native file layer / trust store / watcher) -> this layer. Needs the per-launch internal key.
+  if (pathname.startsWith('/api/internal/')) {
+    if (!internalOk(req.headers['x-jetide-internal'])) { res.writeHead(403); res.end('{"success":false}'); return true; }
+    const b = await getBody();
+    const p = typeof b.path === 'string' ? b.path : '';
+    const done = (status = 200, body = '{"success":true}') => { res.writeHead(status); res.end(body); return true; };
+
+    if (pathname === '/api/internal/trust') {
+      if (!p || (b.op !== 'grant-dir' && b.op !== 'opened')) return done(400, '{"success":false}');
+      if (b.op === 'grant-dir') {
+        const real = realpathLoose(p);
+        grantedPaths.add(real);            // raw sets: no echo back to the host (the Rust watcher is already on it)
+        setFolderTrusted(real, true);
+      } else markOpenedFromHost(p);
+      return done();
+    }
+
+    // the tree switched to another project: active workspace, last-workspace.txt, language servers boot now
+    if (pathname === '/api/internal/workspace') {
+      if (!p || isBroadRoot(p) || !fs.existsSync(p)) return done(400, '{"success":false}');
+      setActiveWorkspace(p);
+      rememberWorkspace(p);
+      warmupWorkspace(p, true);
+      return done();
+    }
+
+    // file events produced by the native layer
+    if (pathname === '/api/internal/fs') {
+      if (b.kind === 'saved' && p) {
+        const existed = b.existed === true;
+        notifyDocumentSaved(p, typeof b.text === 'string' ? b.text : '');
+        const name = path.basename(p);
+        const isBuildFile = /^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|package\.json|tsconfig.*\.json|jsconfig\.json|cargo\.toml|go\.(mod|sum)|pyproject\.toml|requirements\.txt|tailwind\.config\.\w+)$/i.test(name);
+        if (!existed || isBuildFile) notifyWatchedFiles([{ path: p, type: existed ? 2 : 1 }]);
+        // pom.xml / build.gradle changed: make JDT.LS re-resolve the classpath (no restart, no red imports)
+        if (/^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?)$/i.test(name)) updateJavaProjectConfig(workspaceOf(p), p);
+        return done();
+      }
+      if (b.kind === 'changed' && p) {
+        notifyWatchedFiles([{ path: p, type: 2 }]);
+        return done();
+      }
+      if (b.kind === 'batch' && Array.isArray(b.changes)) {
+        const changes = (b.changes as any[])
+          .filter((c) => c && typeof c.path === 'string' && [1, 2, 3].includes(Number(c.type)))
+          .slice(0, 1000)
+          .map((c) => ({ path: String(c.path), type: Number(c.type) as 1 | 2 | 3 }));
+        notifyWatchedFiles(changes);
+        broadcastDiag({ type: 'fs-change', changes, repo: b.repo === true });   // every window refreshes its tree / git state
+        return done();
+      }
+      return done(400, '{"success":false}');
+    }
+    return done(404, '{"success":false}');
   }
 
   if (pathname === '/api/session') {

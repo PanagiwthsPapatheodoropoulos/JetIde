@@ -5,6 +5,7 @@ import { ChildProcess } from 'child_process';
 import { WebSocket } from 'ws';
 import { resolveDesktopDir } from '../platform/platform';
 import { BoundedMap } from '../platform/boundedMap';
+import { syncToHost } from '../platform/hostSync';
 
 export const defaultDesktopDir = resolveDesktopDir();
 
@@ -14,7 +15,7 @@ let backendPort = 0;
 let recentProjectsCache: { t: number; body: string } | null = null;
 
 export const getActiveWorkspace = (): string => activeWorkspace;
-export const setActiveWorkspace = (ws: string): void => { activeWorkspace = ws; };
+export const setActiveWorkspace = (ws: string): void => { activeWorkspace = ws; syncToHost('active', ws); };
 
 export const isSettingsSeen = (): boolean => settingsSeen;
 export const markSettingsSeen = (): void => { settingsSeen = true; };

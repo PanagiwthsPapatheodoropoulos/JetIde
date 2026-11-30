@@ -178,6 +178,22 @@ export function runGitResult(args: string[], cwd: string, opts: { timeoutMs?: nu
   });
 }
 
+/** Runs a non-network git command and returns raw stdout bytes (used for binary blobs like PDFs/images). */
+export function runGitBuffer(args: string[], cwd: string, timeoutMs = 30_000): Promise<{ ok: boolean; buf: Buffer; err: string }> {
+  const cleanArgs = args.filter((a) => a !== undefined && a !== null && a !== '');
+  return new Promise((resolve) => {
+    execFile(
+      userSettings.gitPath || 'git',
+      [...GIT_HARDEN, ...cleanArgs],
+      { cwd, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer', env: gitBaseEnv(), timeout: timeoutMs, windowsHide: true },
+      (err, stdout, stderr) => {
+        const buf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || '');
+        resolve({ ok: !err, buf, err: stderr ? Buffer.from(stderr).toString('utf8') : '' });
+      }
+    );
+  });
+}
+
 /** Runs git commands with a list of file paths. Uses --pathspec-from-file to avoid Windows cmdline length limits (32k chars). */
 export async function runGitWithPathspec(
   baseArgs: string[],

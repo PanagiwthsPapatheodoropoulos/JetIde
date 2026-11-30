@@ -268,7 +268,7 @@ async function handleApiRequestInner(req: http.IncomingMessage, res: http.Server
   // /api/git/askpass is called by the git helper process: it proves itself with ASKPASS_SECRET instead of the session token
   // packaged Electron (strict): /api/session also needs the secret Electron injects, so another local user's `curl` gets a 401
   const isWebviewAssetGet = req.method === 'GET' && pathname.startsWith('/api/ext/webview/');
-  const TOKEN_EXEMPT = new Set(['/api/health', ...(STRICT_TOKEN ? [] : ['/api/session']), '/api/fs/raw', '/api/ext/file', '/api/git/askpass']);
+  const TOKEN_EXEMPT = new Set(['/api/health', ...(STRICT_TOKEN ? [] : ['/api/session']), '/api/ext/file', '/api/git/askpass']);
   const BEACON_ROUTES = new Set(['/api/store', '/api/recovery/save', '/api/recovery/clear']);   // sendBeacon cannot set headers
   const headerToken = req.headers['x-jetide-token'];
 

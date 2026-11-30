@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { isExcludedPath } from './excludes';
+import { syncToHost } from '../platform/hostSync';
 
 export interface FsChange { path: string; type: 1 | 2 | 3 }   // LSP FileChangeType: created / changed / deleted
 type Sink = (changes: FsChange[], info: { repo: boolean }) => void;
@@ -32,6 +33,7 @@ export const onWorkspaceChange = (cb: Sink) => { sink = cb; };
 export function noteOwnWrite(p: string): void {
   if (ownWrites.size > 500) ownWrites.clear();
   ownWrites.set(norm(p), Date.now());
+  syncToHost('own-write', p);                 // the native watcher owns the real subscription now
 }
 
 const MAX_BATCH = 1000;

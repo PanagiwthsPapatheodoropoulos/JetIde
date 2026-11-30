@@ -19,6 +19,7 @@ import { setFolderTrusted } from '../lsp/lspManager';
 import { findDevContainerConfig } from '../projects/devcontainer';
 import { stripJsonc } from '../extensions/themeManager';
 import { readProjectSettings } from '../projects/projectSettings';
+import { syncToHost } from '../platform/hostSync';
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 // only the IDE's own web UI / backend ports may call the API (JETIDE_ALLOWED_PORTS="3000,8080" adds more)
@@ -42,6 +43,12 @@ export function realpathLoose(p: string): string {
 /** openedFiles holds the REAL path: a file swapped for a symlink to ~/.ssh/... no longer matches. */
 export const openedKey = (p: string): string => normPathKey(realpathLoose(p));
 export function markOpened(p: string): void {
+  openedFiles.add(normPathKey(p));
+  openedFiles.add(openedKey(p));
+  syncToHost('opened', p);
+}
+/** Same, without the echo back: the host is the one that asked (/api/internal/trust). */
+export function markOpenedFromHost(p: string): void {
   openedFiles.add(normPathKey(p));
   openedFiles.add(openedKey(p));
 }
@@ -85,6 +92,27 @@ export const isBroadRoot = (p: string): boolean => {
   } catch { return true; }
 };
 
+/** Sensitive credential/system dirs that folder-picker / autocomplete must never list (allows $HOME/Desktop/drives). */
+export function isSensitiveLocation(p: string): boolean {
+  try {
+    const abs = realpathLoose(p);
+    const n = abs.toLowerCase();
+    const homeL = os.homedir().toLowerCase();
+    for (const sys of SYSTEM_DIRS) {
+      if (homeL === sys || homeL.startsWith(sys + path.sep)) continue;
+      if (n === sys || n.startsWith(sys + path.sep)) return true;
+    }
+    const relToHome = path.relative(os.homedir(), abs).replace(/\\/g, '/').toLowerCase();
+    if (!relToHome.startsWith('..') && !path.isAbsolute(relToHome)) {
+      const parts = relToHome.split('/');
+      const top = parts[0];
+      if (SENSITIVE_HOME_DIRS.has(top) || (parts[1] && SENSITIVE_HOME_DIRS.has(`${top}/${parts[1]}`))) return true;
+      if (SENSITIVE_FILES.has(top)) return true;
+    }
+    return false;
+  } catch { return true; }
+}
+
 /** New project folders are granted without a native dialog: never inside hidden dirs of $HOME or autostart locations. */
 export function assertSafeNewDir(p: string): void {
   const real = realpathLoose(p);
@@ -101,6 +129,7 @@ export function grantRoot(p: string): string {
   if (isBroadRoot(real)) throw Object.assign(new Error(`Refusing to grant broad or sensitive path: ${p}`), { status: 403 });
   grantedPaths.add(real);
   setFolderTrusted(real, true);
+  syncToHost('grant', real);
   return real;
 }
 
@@ -112,6 +141,7 @@ export function rememberWorkspace(p: string) {
     if (!isBroadRoot(abs)) {
       knownWorkspaces.add(abs);
       setFolderTrusted(abs, true);
+      syncToHost('known', abs);
     }
     fs.mkdirSync(path.dirname(LAST_WS_FILE), { recursive: true });
     fs.writeFileSync(LAST_WS_FILE, p);
@@ -193,6 +223,12 @@ export function assertTrusted(p: unknown, what: string): string {
 }
 const LIB_PATH_RE = /(?:^|[\\/])(node_modules|site-packages|dist-packages|\.jetide[\\/]libraries|\.cargo[\\/]registry|go[\\/]pkg[\\/]mod)(?:[\\/]|$)/i;
 
+function isScopedLibPath(p: string): boolean {
+  if (!LIB_PATH_RE.test(p) || isBroadRoot(p)) return false;
+  if (insidePath(os.homedir(), p)) return true;
+  return realTrustedRoots().some((r) => insidePath(r, p));
+}
+
 /** Saving: project files, or a file the user opened in the editor (Ctrl+O). */
 export function assertWritable(p: string): string {
   if (typeof p !== 'string' || !p || /^[\\/]{2}/.test(p.trim())) throw Object.assign(new Error(`Invalid or UNC path: ${p}`), { status: 400 });
@@ -204,7 +240,7 @@ export function assertReadable(p: string): string {
   if (typeof p !== 'string' || !p || /^[\\/]{2}/.test(p.trim())) throw Object.assign(new Error(`Invalid or UNC path: ${p}`), { status: 400 });
   const abs = path.resolve(p);
   if (openedFiles.has(openedKey(abs)) || readAllowed(abs)) return abs;
-  if (LIB_PATH_RE.test(abs) && LIB_PATH_RE.test(realpathLoose(abs))) return abs;   // the REAL path must also be a library path
+  if (isScopedLibPath(abs) && isScopedLibPath(realpathLoose(abs))) return abs;   // the REAL path must also be a scoped library path
   return assertTrusted(abs, 'read');
 }
 

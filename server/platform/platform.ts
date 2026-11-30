@@ -133,6 +133,15 @@ export function openExternal(target: string): void {
   else execFile('xdg-open', [target], () => {});
 }
 
+/** Opens an existing readable preview file (e.g. PDF/image) in the OS default viewer without invoking a shell. */
+export function openPreviewFile(target: string): void {
+  const resolved = path.resolve(target);
+  if (!resolved || !fs.existsSync(resolved)) return;
+  if (IS_WIN) spawn('explorer.exe', [resolved], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  else if (process.platform === 'darwin') execFile('open', [resolved], () => {});
+  else execFile('xdg-open', [resolved], () => {});
+}
+
 /** Moves to the OS recycle bin / trash. Resolves false when none is usable (caller falls back to ~/.jetide/trash). */
 export function trashPath(target: string): Promise<boolean> {
   return new Promise((resolve) => {
