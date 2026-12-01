@@ -330,22 +330,21 @@ const withTimeout = (p, ms, what) => {
   ]).finally(() => clearTimeout(t));
 };
 
-const secretStore = (storageDir) => {
-  const f = path.join(storageDir, 'secrets.json');
-  const read = () => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
-  const write = (o) => {
-    fs.mkdirSync(path.dirname(f), { recursive: true });
-    const tmp = f + '.tmp.' + Math.random().toString(36).slice(2);
-    fs.writeFileSync(tmp, JSON.stringify(o), { mode: 0o600 });
-    fs.renameSync(tmp, f);
-  };
-  return {
-    get: async (k) => read()[String(k)],
-    store: async (k, v) => { const o = read(); o[String(k)] = String(v); write(o); },
-    delete: async (k) => { const o = read(); delete o[String(k)]; write(o); },
-    onDidChange: noopEvent,
-  };
-};
+const pendingSecrets = new Map();
+let secretSeq = 0;
+const secretRpc = (op, key, value) => new Promise((resolve, reject) => {
+  const rid = 's' + (++secretSeq);
+  const timer = setTimeout(() => { pendingSecrets.delete(rid); reject(new Error('secretStore timed out')); }, 10_000);
+  pendingSecrets.set(rid, { resolve, reject, timer });
+  send({ t: 'secret', rid, op, key: String(key), value });
+});
+
+const secretStore = () => ({
+  get: (k) => secretRpc('get', k),
+  store: (k, v) => secretRpc('store', k, String(v)),
+  delete: (k) => secretRpc('delete', k),
+  onDidChange: noopEvent,
+});
 
 async function activate(m) {
   wsRoot = typeof m.workspace === 'string' ? m.workspace : '';
@@ -363,7 +362,7 @@ async function activate(m) {
     subscriptions: [], extensionPath: ext, extensionUri: Uri.file(ext), extensionMode: 1,
     globalStoragePath: m.storage, globalStorageUri: Uri.file(m.storage), storagePath: undefined, storageUri: undefined,
     globalState: gs, workspaceState: ws, asAbsolutePath: (r) => path.join(ext, r),
-    secrets: secretStore(m.storage),
+    secrets: secretStore(),
     extension: { id: m.id, packageJSON: m.pkg, extensionPath: ext },
     environmentVariableCollection: soft('environmentVariableCollection', {}),
   };
@@ -415,6 +414,15 @@ async function shutdown() {
 
 process.on('message', async (m) => {
   if (!m || typeof m.t !== 'string') return;
+  if (m.t === 'secret-res') {
+    const p = pendingSecrets.get(m.rid);
+    if (!p) return;
+    pendingSecrets.delete(m.rid);
+    clearTimeout(p.timer);
+    if (m.ok) p.resolve(m.value);
+    else p.reject(new Error(m.error || 'Secret operation failed'));
+    return;
+  }
   try {
     if (m.t === 'activate') send({ t: 'result', rid: m.rid, ok: true, value: await activate(m) });
     else if (m.t === 'provide') send({ t: 'result', rid: m.rid, ok: true, value: plain(await provide(m)) });

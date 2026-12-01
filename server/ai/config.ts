@@ -2,8 +2,24 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { seal as sealSecret, open as openSecret, secretsEncrypted } from '../security/secrets';
+import { assertPublicResolved } from '../extensions/themeManager';
 
 const CFG_FILE = path.join(os.homedir(), '.jetide', 'ai.json');
+
+export async function assertAiBaseUrl(rawUrl: string): Promise<string> {
+  let u: URL;
+  try { u = new URL(rawUrl); } catch { throw Object.assign(new Error('Invalid baseUrl'), { status: 400 }); }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+    throw Object.assign(new Error('baseUrl must use http or https'), { status: 400 });
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (!isLoopback) {
+    if (u.protocol !== 'https:') throw Object.assign(new Error('Remote AI baseUrl must use https'), { status: 400 });
+    await assertPublicResolved(u.toString());
+  }
+  return u.toString().replace(/\/+$/, '');
+}
 
 export interface AiCfg {
   baseUrl: string;
@@ -37,24 +53,36 @@ function parseEnv(content: string): Record<string, string> {
   return env;
 }
 
-function loadEnvCandidates(ws?: string): { env: Record<string, string>; files: string[] } {
+const envFileCache = new Map<string, { mtimeMs: number; env: Record<string, string> }>();
+
+function readEnvFile(p: string): Record<string, string> | null {
+  try {
+    const st = fs.statSync(p);
+    const cached = envFileCache.get(p);
+    if (cached && cached.mtimeMs === st.mtimeMs) return cached.env;
+    const env = parseEnv(fs.readFileSync(p, 'utf8'));
+    envFileCache.set(p, { mtimeMs: st.mtimeMs, env });
+    return env;
+  } catch {
+    envFileCache.delete(p);
+    return null;
+  }
+}
+
+function loadEnvCandidates(_ws?: string): { env: Record<string, string>; files: string[] } {
   const env: Record<string, string> = {};
   const foundFiles: string[] = [];
+  // Only user-level .env files are trusted for API keys (never workspace/.env or process.cwd()/.env).
   const candidatePaths = [
     path.join(os.homedir(), '.jetide', '.env'),
     path.join(os.homedir(), '.env'),
-    path.join(process.cwd(), '.env'),
   ];
-  if (ws && typeof ws === 'string') {
-    candidatePaths.push(path.join(ws, '.env'));
-  }
   for (const p of candidatePaths) {
-    try {
-      if (fs.existsSync(p)) {
-        foundFiles.push(p);
-        Object.assign(env, parseEnv(fs.readFileSync(p, 'utf8')));
-      }
-    } catch {}
+    const parsed = readEnvFile(p);
+    if (parsed) {
+      foundFiles.push(p);
+      Object.assign(env, parsed);
+    }
   }
   return { env, files: foundFiles };
 }
@@ -104,8 +132,7 @@ export function readCfg(ws?: string): AiCfg {
 
   // Determine requested / saved baseUrl and model
   // Only user-level sources may decide WHERE keys are sent (never a project's .env)
-  let userEnv: Record<string, string> = {};
-  try { userEnv = parseEnv(fs.readFileSync(path.join(os.homedir(), '.jetide', '.env'), 'utf8')); } catch {}
+  const userEnv = readEnvFile(path.join(os.homedir(), '.jetide', '.env')) || {};
   const customUrl = process.env.JETIDE_AI_URL || userEnv.JETIDE_AI_URL || f.baseUrl;
   const customModel = process.env.JETIDE_AI_MODEL || userEnv.JETIDE_AI_MODEL || f.model;
   const customComp = process.env.JETIDE_AI_COMPLETION_MODEL || userEnv.JETIDE_AI_COMPLETION_MODEL || f.completionModel;
@@ -115,13 +142,14 @@ export function readCfg(ws?: string): AiCfg {
   let activeComp = customComp || '';
   let activeKey = (f.apiKey || '').trim();
   let keySource = f.apiKey ? 'saved in settings' : '';
+  const dflt = (cur: string, def: string) => cur || def;
 
   // If a specific provider URL is already selected (e.g. user selected Grok or Gemini in settings)
   if (activeUrl) {
     if (activeUrl.includes('googleapis') || activeModel.startsWith('gemini')) {
       if (!activeKey) { activeKey = geminiKey || genericKey; if (activeKey) keySource = 'GEMINI_API_KEY (.env)'; }
-      if (!activeModel || activeModel.includes('1.5') || activeModel.includes('2.5')) activeModel = 'gemini-flash-lite-latest';
-      if (!activeComp || activeComp.includes('1.5') || activeComp.includes('2.5')) activeComp = 'gemini-flash-lite-latest';
+      activeModel = dflt(activeModel, 'gemini-flash-lite-latest');
+      activeComp = dflt(activeComp, 'gemini-flash-lite-latest');
     } else if (activeUrl.includes('groq.com') || (activeUrl.includes('x.ai') && grokKey.startsWith('gsk_'))) {
       if (!activeKey) {
         activeKey = grokKey || genericKey;
@@ -130,26 +158,26 @@ export function readCfg(ws?: string): AiCfg {
         } else if (geminiKey) {
           activeKey = geminiKey;
           activeUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
-          activeModel = 'gemini-flash-lite-latest';
-          activeComp = 'gemini-flash-lite-latest';
+          activeModel = dflt(activeModel, 'gemini-flash-lite-latest');
+          activeComp = dflt(activeComp, 'gemini-flash-lite-latest');
           keySource = 'GEMINI_API_KEY (.env)';
         }
       }
-      if (!activeModel || activeModel.startsWith('grok')) activeModel = 'openai/gpt-oss-120b';
-      if (!activeComp || activeComp.startsWith('grok')) activeComp = geminiKey ? 'gemini-flash-lite-latest' : 'openai/gpt-oss-20b';
+      activeModel = dflt(activeModel, 'openai/gpt-oss-120b');
+      activeComp = dflt(activeComp, geminiKey ? 'gemini-flash-lite-latest' : 'openai/gpt-oss-20b');
       if (!activeUrl.includes('googleapis')) activeUrl = 'https://api.groq.com/openai/v1';
     } else if (activeUrl.includes('x.ai') || activeModel.startsWith('grok')) {
       if (!activeKey) { activeKey = grokKey || genericKey; if (activeKey) keySource = 'GROK_API_KEY (.env)'; }
-      if (!activeModel) activeModel = 'grok-2-latest';
-      if (!activeComp) activeComp = geminiKey ? 'gemini-flash-lite-latest' : 'grok-beta';
+      activeModel = dflt(activeModel, 'grok-2-latest');
+      activeComp = dflt(activeComp, geminiKey ? 'gemini-flash-lite-latest' : 'grok-beta');
     } else if (activeUrl.includes('openrouter')) {
       if (!activeKey) { activeKey = openrouterKey || genericKey; if (activeKey) keySource = 'OPENROUTER_API_KEY (.env)'; }
-      if (!activeModel) activeModel = 'google/gemini-2.0-flash-exp:free';
-      if (!activeComp) activeComp = 'meta-llama/llama-3.2-3b-instruct:free';
+      activeModel = dflt(activeModel, 'google/gemini-2.0-flash-001');
+      activeComp = dflt(activeComp, 'meta-llama/llama-3.2-3b-instruct');
     } else if (activeUrl.includes('api.openai.com')) {
       if (!activeKey) { activeKey = openaiKey || genericKey; if (activeKey) keySource = 'OPENAI_API_KEY (.env)'; }
-      if (!activeModel) activeModel = 'gpt-4o-mini';
-      if (!activeComp) activeComp = 'gpt-4o-mini';
+      activeModel = dflt(activeModel, 'gpt-4o-mini');
+      activeComp = dflt(activeComp, 'gpt-4o-mini');
     } else {
       if (!activeKey) { activeKey = genericKey; if (activeKey) keySource = 'JETIDE_AI_KEY (.env)'; }   // never send provider keys to an unknown host
     }
@@ -177,8 +205,8 @@ export function readCfg(ws?: string): AiCfg {
       }
     } else if (openrouterKey) {
       activeUrl = 'https://openrouter.ai/api/v1';
-      activeModel = 'google/gemini-2.0-flash-exp:free';
-      activeComp = 'meta-llama/llama-3.2-3b-instruct:free';
+      activeModel = 'google/gemini-2.0-flash-001';
+      activeComp = 'meta-llama/llama-3.2-3b-instruct';
       activeKey = openrouterKey;
       keySource = 'OPENROUTER_API_KEY (.env)';
     } else if (openaiKey) {
@@ -229,10 +257,12 @@ export function readCfg(ws?: string): AiCfg {
 
 export async function upstream(cfg: AiCfg, body: object, signal: AbortSignal): Promise<any> {
   if (!cfg.apiKey) {
-    throw new Error('No API key configured for AI assistant. Please configure your API key in AI Settings or add GEMINI_API_KEY or GROK_API_KEY in ~/.jetide/.env or your workspace .env file.');
+    throw new Error('No API key configured for AI assistant. Please configure your API key in AI Settings or add GEMINI_API_KEY or GROK_API_KEY in ~/.jetide/.env.');
   }
-  const r = await fetch(`${cfg.baseUrl}/chat/completions`, {
+  const safeBase = await assertAiBaseUrl(cfg.baseUrl);
+  const r = await fetch(`${safeBase}/chat/completions`, {
     method: 'POST', signal,
+    redirect: 'error',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
     body: JSON.stringify(body),
   });

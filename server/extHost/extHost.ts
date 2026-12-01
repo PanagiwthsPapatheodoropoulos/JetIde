@@ -7,9 +7,11 @@ import * as os from 'os';
 import * as path from 'path';
 import type * as http from 'http';
 import { stripJsonc } from '../extensions/themeManager';
+import { seal as sealSecret, open as openSecret } from '../security/secrets';
 
 const EXT_DIR = path.join(os.homedir(), '.jetide', 'extensions');
 const DATA_DIR = path.join(os.homedir(), '.jetide', 'ext-data');
+const SECRETS_DIR = path.join(os.homedir(), '.jetide', 'ext-secrets');
 const TRUST_FILE = path.join(os.homedir(), '.jetide', 'ext-trust.json');
 const ID_RE = /^(?![.-])(?!.*\.\.)[\w.-]{1,128}$/;
 const MAX_HOSTS = 16;
@@ -140,6 +142,46 @@ function onMessage(h: Host, m: any): void {
     case 'sub-docs':
       if (!h.docs) { h.docs = true; hostBus.emit('event', { type: 'docs-wanted', ext: h.id }); }
       return;
+    case 'secret': {
+      const rid = m.rid;
+      const op = String(m.op || '');
+      const key = typeof m.key === 'string' ? m.key.slice(0, 512) : '';
+      const reply = (ok: boolean, value?: unknown, error?: string) => {
+        try { if (h.proc.connected) h.proc.send({ t: 'secret-res', rid, ok, value, error }); } catch {}
+      };
+      if (!ID_RE.test(h.id) || !key) { reply(false, undefined, 'Invalid secret request'); return; }
+      const f = path.join(SECRETS_DIR, `${h.id}.json`);
+      const readAll = (): Record<string, string> => {
+        try { return JSON.parse(fs.readFileSync(f, 'utf8')) || {}; } catch { return {}; }
+      };
+      const writeAll = (o: Record<string, string>) => {
+        fs.mkdirSync(SECRETS_DIR, { recursive: true, mode: 0o700 });
+        const tmp = `${f}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmp, JSON.stringify(o), { mode: 0o600 });
+        fs.renameSync(tmp, f);
+      };
+      try {
+        if (op === 'get') {
+          const raw = readAll()[key];
+          reply(true, typeof raw === 'string' ? openSecret(raw) : undefined);
+        } else if (op === 'store') {
+          const o = readAll();
+          o[key] = sealSecret(String(m.value ?? ''));
+          writeAll(o);
+          reply(true, true);
+        } else if (op === 'delete') {
+          const o = readAll();
+          delete o[key];
+          writeAll(o);
+          reply(true, true);
+        } else {
+          reply(false, undefined, 'Unsupported secret op');
+        }
+      } catch (e: any) {
+        reply(false, undefined, e?.message || 'Secret operation failed');
+      }
+      return;
+    }
     case 'diagnostics': {
       for (const e of arr(m.batch).slice(0, 200)) {
         if (typeof e?.uri !== 'string') continue;

@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type * as http from 'http';
 import { isTrustedRequest } from '../security/originGuard';
-import { type AiCfg, readFileCfg, writeFileCfg, readCfg, upstream } from './config';
+import { type AiCfg, assertAiBaseUrl, readFileCfg, writeFileCfg, readCfg, upstream } from './config';
 import { CHARS_PER_TOKEN, estTokens, budgetFor, type CtxSection, packContext, takeBlocks, fitMessages } from './budget';
 import { SENSITIVE_FILE, scanWorkspaceModules, retrieve, SYSTEM } from './retrieval';
 
@@ -22,12 +22,12 @@ async function handleConfigRoute(
     }
     if (typeof b.baseUrl === 'string') {
       const v = b.baseUrl.trim();
-      if (v && !/^https?:\/\//i.test(v)) throw Object.assign(new Error('baseUrl must be http(s)'), { status: 400 });
-      if (v !== cur.baseUrl) {
+      const checked = v ? await assertAiBaseUrl(v) : '';
+      if (checked !== cur.baseUrl) {
         delete next.apiKey;
         delete next._rawApiKey;
       }
-      next.baseUrl = v;
+      next.baseUrl = checked;
     }
     if (typeof b.apiKey === 'string') {
       if (b.apiKey.trim()) {

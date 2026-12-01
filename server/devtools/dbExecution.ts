@@ -5,11 +5,13 @@ import { resolveOnPathAsync } from '../lspBootstrap/lspBootstrap';
 import { directQuery, isConnectionFailure, type DirectTarget } from './dbDrivers';
 import { exec, type DevCtx } from './common';
 import {
-  READ_RE,
   capStore,
   cell,
+  isReadOnlySql,
   parseCsv,
   rowCap,
+  splitSqlStatements,
+  stripSqlCommentsAndLiterals,
   tabular,
   withDatabase,
   type DbResult,
@@ -18,20 +20,20 @@ import { dockerDbQuery, viaPublishedContainer } from './dbDocker';
 
 // ============================ Query execution & schema introspection ============================
 async function sqliteQuery(file: string, sql: string, readOnly: boolean): Promise<DbResult> {
-  if (readOnly && !READ_RE.test(sql)) throw new Error('Read-only mode: only SELECT / PRAGMA / EXPLAIN statements are allowed (untick "read-only" to modify data).');
+  if (readOnly && !isReadOnlySql(sql)) throw new Error('Read-only mode: only SELECT / PRAGMA / EXPLAIN statements are allowed (untick "read-only" to modify data).');
   if (/^\s*\./m.test(sql)) throw new Error('SQLite dot-commands (.shell, .system, ...) are not allowed');
   let mod: any = null;
   try { const name = 'node:sqlite'; mod = await import(name); } catch {}
   if (mod?.DatabaseSync) {
     const db = new mod.DatabaseSync(file, readOnly ? { readOnly: true } : {});
     try {
-      if (!READ_RE.test(sql)) {
+      if (!isReadOnlySql(sql)) {
         db.exec(sql);                                 // full scripts, not just the first statement
         const ch = db.prepare('SELECT changes() AS c').get() as any;
         return { columns: [], rows: [], message: `OK, ${ch?.c ?? 0} row(s) affected` };
       }
       const stmt = db.prepare(sql);
-      if (READ_RE.test(sql)) {
+      if (isReadOnlySql(sql)) {
         const all: any[] = stmt.all();
         const columns = all[0] ? Object.keys(all[0]) : (typeof stmt.columns === 'function' ? stmt.columns().map((c: any) => c.name) : []);
         return { columns, rows: all.slice(0, rowCap()).map((r) => columns.map((c: string) => cell(r[c]))), truncated: all.length > rowCap() };
@@ -108,9 +110,9 @@ async function tcpQuery(engine: 'postgres' | 'mysql', url: string, sql: string, 
 export async function runDb(engine: string, target: string, sql: string, readOnly: boolean, ctx: DevCtx): Promise<DbResult> {
   if (typeof sql !== 'string' || !sql.trim()) throw new Error('Empty query');
   if (engine !== 'sqlite') {
-    if (/^\s*(\\|system\b|source\b)/i.test(sql)) throw new Error('Client shell / meta commands are not allowed');
-    if (readOnly && (!READ_RE.test(sql) || /;\s*\S/.test(sql))) {
-      throw new Error('Read-only mode: a single SELECT / EXPLAIN / SHOW statement is allowed (untick "read-only" to modify data).');
+    if (/^\s*(\\|system\b|source\b)/im.test(sql)) throw new Error('Client shell / meta commands are not allowed');
+    if (readOnly && !isReadOnlySql(sql)) {
+      throw new Error('Read-only mode: only SELECT / EXPLAIN / SHOW statements are allowed (untick "read-only" to modify data).');
     }
   }
   if (target.startsWith('docker:') || target.startsWith('docker://')) {
@@ -136,13 +138,18 @@ export async function runDb(engine: string, target: string, sql: string, readOnl
 export async function runDbTransaction(engine: string, target: string, statements: string[], ctx: DevCtx): Promise<DbResult> {
   if (!Array.isArray(statements) || !statements.length) throw new Error('Nothing to apply');
   if (statements.length > 500) throw new Error('Too many staged changes for one transaction (max 500)');
-  if (statements.some((s) => typeof s !== 'string' || !/^\s*(update|insert\s+into|delete\s+from)\b/i.test(s))) {
-    throw new Error('Only UPDATE / INSERT / DELETE statements can be submitted');
+  if (statements.some((s) => {
+    if (typeof s !== 'string') return true;
+    const parts = splitSqlStatements(s);
+    if (parts.length !== 1) return true;
+    return !/^\s*(update|insert\s+into|delete\s+from)\b/i.test(stripSqlCommentsAndLiterals(parts[0]));
+  })) {
+    throw new Error('Only single UPDATE / INSERT / DELETE statements can be submitted');
   }
-  const body = statements.map((s) => s.trim().replace(/;+\s*$/, '')).join(';\n');
+  const body = statements.map((s) => s.trim().replace(/;\s*$/, '')).join('\n;\n');
   // postgres: several statements in ONE simple query are atomic by themselves (no explicit BEGIN => no half-open transaction in the pool).
   // mysql / sqlite: explicit transaction; a failed mysql batch destroys its pooled connection (see dbDrivers.runMysql).
-  const script = engine === 'postgres' ? `${body};` : engine === 'mysql' ? `START TRANSACTION;\n${body};\nCOMMIT;` : `BEGIN;\n${body};\nCOMMIT;`;
+  const script = engine === 'postgres' ? `${body}\n;` : engine === 'mysql' ? `START TRANSACTION;\n${body}\n;\nCOMMIT;` : `BEGIN;\n${body}\n;\nCOMMIT;`;
   return runDb(engine, target, script, false, ctx);
 }
 

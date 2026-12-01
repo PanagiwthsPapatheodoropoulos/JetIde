@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import type * as http from 'http';
 import { fetchText, stripJsonc, removeThemesBySource } from './themeManager';
@@ -11,6 +12,9 @@ import { serveWebviewRequest, serveExtFileRequest } from './webview';
 
 export { safeEntryPath, unzip, installFromVsixBuffer };
 
+const searchCache = new Map<string, { t: number; data: any }>();
+const searchInflight = new Map<string, Promise<any>>();
+
 export async function handleExtRequest(pathname: string, url: URL, getBody: () => Promise<any>, res: http.ServerResponse, req?: http.IncomingMessage, ctx?: { trust: (p: unknown, what: string) => string }): Promise<boolean> {
   const send = (payload: object, status = 200): boolean => { res.writeHead(status); res.end(JSON.stringify(payload)); return true; };
   const q = url.searchParams;
@@ -19,8 +23,6 @@ export async function handleExtRequest(pathname: string, url: URL, getBody: () =
     if (pathname.startsWith('/api/ext/webview/')) {
       return serveWebviewRequest(pathname, res, send);
     }
-
-    const searchCache = new Map<string, { t: number; data: any }>();
 
     switch (pathname) {
       case '/api/ext/search': {
@@ -32,21 +34,28 @@ export async function handleExtRequest(pathname: string, url: URL, getBody: () =
         if (cached && Date.now() - cached.t < 60_000) {
           return send({ success: true, ...cached.data });
         }
-        const params = new URLSearchParams({
-          query: text, size: '30', offset: String(offset),
-          sortBy: text ? 'relevance' : 'downloadCount', sortOrder: 'desc',
-        });
-        if (category) params.set('category', category);
-        const d = JSON.parse(await fetchText(`${OVSX}/-/search?${params}`));
-        const extensions = (d.extensions || []).map((e: any) => ({
-          id: `${e.namespace}.${e.name}`, namespace: e.namespace, name: e.name,
-          displayName: e.displayName || e.name, description: e.description || '', version: e.version,
-          downloads: e.downloadCount || 0, rating: e.averageRating, icon: e.files?.icon || '',
-        }));
-        const out = { total: d.totalSize || 0, extensions };
-        if (searchCache.size > 100) searchCache.clear();
-        searchCache.set(cacheKey, { t: Date.now(), data: out });
-        return send({ success: true, ...out });
+        let p = searchInflight.get(cacheKey);
+        if (!p) {
+          const params = new URLSearchParams({
+            query: text, size: '30', offset: String(offset),
+            sortBy: text ? 'relevance' : 'downloadCount', sortOrder: 'desc',
+          });
+          if (category) params.set('category', category);
+          p = (async () => {
+            const d = JSON.parse(await fetchText(`${OVSX}/-/search?${params}`));
+            const extensions = (d.extensions || []).map((e: any) => ({
+              id: `${e.namespace}.${e.name}`, namespace: e.namespace, name: e.name,
+              displayName: e.displayName || e.name, description: e.description || '', version: e.version,
+              downloads: e.downloadCount || 0, rating: e.averageRating, icon: e.files?.icon || '',
+            }));
+            const out = { total: d.totalSize || 0, extensions };
+            if (searchCache.size > 100) searchCache.clear();
+            searchCache.set(cacheKey, { t: Date.now(), data: out });
+            return out;
+          })().finally(() => searchInflight.delete(cacheKey));
+          searchInflight.set(cacheKey, p);
+        }
+        return send({ success: true, ...(await p) });
       }
       case '/api/ext/detail': {
         const ns = q.get('ns') || '', name = q.get('name') || '';
@@ -87,11 +96,12 @@ export async function handleExtRequest(pathname: string, url: URL, getBody: () =
           buf = await readRaw(req, MAX_VSIX);                       // browser drop / file picker: raw stream, no base64 overhead
         } else {
           const b = await getBody();                                // desktop: { filePath }
-          const fp = typeof b.filePath === 'string' ? path.resolve(b.filePath) : '';
-          if (!fp || !/\.vsix$/i.test(fp)) throw new Error('A .vsix file is required');
-          const st = fs.statSync(fp);
+          const rawFp = typeof b.filePath === 'string' ? path.resolve(b.filePath) : '';
+          if (!rawFp || !/\.vsix$/i.test(rawFp)) throw new Error('A .vsix file is required');
+          const fp = ctx ? ctx.trust(rawFp, 'install VSIX') : rawFp;
+          const st = await fs.promises.stat(fp);
           if (!st.isFile() || st.size > MAX_VSIX) throw new Error('Not a readable .vsix file under 300 MB');
-          buf = fs.readFileSync(fp);
+          buf = await fs.promises.readFile(fp);
         }
         const extension = await installFromVsixBuffer(buf);
         return send({ success: true, extension, installed: extension.themes });
@@ -105,6 +115,7 @@ export async function handleExtRequest(pathname: string, url: URL, getBody: () =
         revokeTrust(id);
         removeThemesBySource(id);
         fs.rmSync(extDir(id), { recursive: true, force: true });
+        fs.rmSync(path.join(os.homedir(), '.jetide', 'ext-secrets', `${id}.json`), { force: true });
         invalidateListCache();
         return send({ success: true });
       }

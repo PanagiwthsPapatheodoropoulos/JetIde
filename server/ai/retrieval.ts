@@ -16,7 +16,11 @@ export interface WorkspaceModule {
   details: string;
 }
 
+const scanCache = new Map<string, { t: number; v: { modules: WorkspaceModule[]; summary: string } }>();
+
 export function scanWorkspaceModules(ws: string): { modules: WorkspaceModule[]; summary: string } {
+  const hit = scanCache.get(ws);
+  if (hit && Date.now() - hit.t < 15_000) return hit.v;
   const modules: WorkspaceModule[] = [];
   const projectName = path.basename(ws);
 
@@ -107,7 +111,10 @@ export function scanWorkspaceModules(ws: string): { modules: WorkspaceModule[]; 
     summary += `- ${m.rel}/: [${m.type}] ${m.details}\n`;
   }
 
-  return { modules, summary };
+  const out = { modules, summary };
+  if (scanCache.size > 20) scanCache.clear();
+  scanCache.set(ws, { t: Date.now(), v: out });
+  return out;
 }
 
 /** Smart dynamic retrieval: searches across the ENTIRE opened project and all its subfolders */

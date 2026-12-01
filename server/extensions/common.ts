@@ -7,7 +7,11 @@ import * as fs from 'fs';
 
 export const OVSX = 'https://open-vsx.org/api';
 export const EXT_DIR = path.join(os.homedir(), '.jetide', 'extensions');
-export const WEBVIEW_CSP = "default-src 'self' 'unsafe-inline' 'unsafe-eval' http: https: data: blob:; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads";
+// Lock down webview CSP by default; set JETIDE_WEBVIEW_ALLOW_REMOTE=1 to permit remote http:/https: origins in extensions.
+const ALLOW_REMOTE_WEBVIEW = process.env.JETIDE_WEBVIEW_ALLOW_REMOTE === '1';
+export const WEBVIEW_CSP = ALLOW_REMOTE_WEBVIEW
+  ? "default-src 'self' 'unsafe-inline' 'unsafe-eval' http: https: data: blob:; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads"
+  : "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads";
 // no leading dot / dash and no ".." anywhere: "." + "." used to produce the id ".." => rmSync(~/.jetide)
 export const ID_RE = /^(?![.-])(?!.*\.\.)[\w.-]{1,128}$/;
 // served only through /api/ext/webview (sandboxed iframe); never from /api/ext/file in the IDE origin

@@ -12,9 +12,20 @@ function buildWebviewShim(extId: string): string {
   var extId = '${encodeURIComponent(extId)}';
   var stateKey = 'vscode_state_' + extId;
   var state = {};
-  var PO = (location.ancestorOrigins && location.ancestorOrigins.length) ? location.ancestorOrigins[0] : '*';
+  var PO = (location.ancestorOrigins && location.ancestorOrigins.length && location.ancestorOrigins[0] !== 'null') ? location.ancestorOrigins[0] : '';
+  var outbox = [];
+  function sendParent(payload) {
+    if (!PO) { outbox.push(payload); return; }
+    window.parent.postMessage(payload, PO);
+  }
   window.addEventListener('message', function(e) {
     if (e.source !== window.parent) return;
+    if (!PO && e.origin && e.origin !== 'null') {
+      PO = e.origin;
+      while (outbox.length) {
+        try { window.parent.postMessage(outbox.shift(), PO); } catch (err) {}
+      }
+    }
     if (e.data && e.data.type === 'vscode-env' && e.data.initialState) {
       state = e.data.initialState;
     }
@@ -24,13 +35,13 @@ function buildWebviewShim(extId: string): string {
     if (apiInstance) return apiInstance;
     apiInstance = {
       postMessage: function(msg) {
-        window.parent.postMessage({ type: 'vscode-message', extensionId: extId, message: msg }, PO);
+        sendParent({ type: 'vscode-message', extensionId: extId, message: msg });
       },
       getState: function() { return state; },
       setState: function(newState) {
         state = newState;
         try {
-          window.parent.postMessage({ type: 'vscode-state-save', extensionId: extId, stateKey: stateKey, state: state }, PO);
+          sendParent({ type: 'vscode-state-save', extensionId: extId, stateKey: stateKey, state: state });
         } catch (e) {}
         return state;
       }

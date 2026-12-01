@@ -59,6 +59,78 @@ export const rowCap = (): number => capStore.getStore() ?? ROW_CAP;
 export const cell = (v: unknown) => (typeof v === 'bigint' ? v.toString() : v instanceof Uint8Array ? `<blob ${v.length} bytes>` : v);
 export const READ_RE = /^\s*(?:--[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*(select|with|pragma|explain|values|show|describe)\b/i;
 
+// Unwrap MySQL executable comments (e.g. /*!50001 ... */) so they are parsed/checked as SQL code, not ignored.
+function unwrapExecutableComments(sql: string): string {
+  return sql.replace(/\/\*!\d*([\s\S]*?)\*\//g, ' $1 ');
+}
+
+/** Strip SQL comments and string/identifier literals so statement splitting and keyword checks are not fooled by strings/comments. */
+export function stripSqlCommentsAndLiterals(sql: string): string {
+  return unwrapExecutableComments(sql)
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/"(?:""|[^"])*"/g, '""');
+}
+
+export function splitSqlStatements(sql: string): string[] {
+  const src = unwrapExecutableComments(sql);
+  const out: string[] = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') { inBlockComment = false; i++; }
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === '-' && next === '-') { inLineComment = true; i++; continue; }
+      if (ch === '/' && next === '*') { inBlockComment = true; i++; continue; }
+      if (ch === '\'') { inSingle = true; continue; }
+      if (ch === '"') { inDouble = true; continue; }
+      if (ch === ';') {
+        const part = src.slice(start, i).trim();
+        if (part) out.push(part);
+        start = i + 1;
+      }
+    } else if (inSingle && ch === '\'') {
+      if (next === '\'') i++;
+      else inSingle = false;
+    } else if (inDouble && ch === '"') {
+      if (next === '"') i++;
+      else inDouble = false;
+    }
+  }
+  const tail = src.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+const WRITE_KW_RE = /\b(insert|update|delete|drop|alter|create|replace|truncate|attach|detach|reindex|vacuum|grant|revoke|copy|call|do|merge|upsert|exec|execute|set)\b/i;
+
+export function isReadOnlySql(sql: string): boolean {
+  const stmts = splitSqlStatements(sql);
+  if (stmts.length === 0) return false;
+  return stmts.every((stmt) => {
+    const cleaned = stripSqlCommentsAndLiterals(stmt).trim();
+    if (!/^(select|with|pragma|explain|values|show|describe)\b/i.test(cleaned)) return false;
+    // Disallow PRAGMA assignments like PRAGMA journal_mode = WAL
+    if (/^pragma\b/i.test(cleaned) && /=/.test(cleaned)) return false;
+    // Disallow CTEs or sub-clauses with data-modifying statements (e.g. WITH d AS (DELETE ...) SELECT ...)
+    if (WRITE_KW_RE.test(cleaned)) return false;
+    return true;
+  });
+}
+
 export const connSecrets = new Map<string, string>();   // id -> raw target URL with real credentials; NEVER persisted, NEVER returned in responses
 export const connHints = new Map<string, string[]>();   // id -> database names the project's own config mentions (tried first when the default DB is empty)
 export const dbCache = new Map<string, { t: number; conns: DbConn[] }>();
