@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useIDE } from '../../context/IDEContext';
 import { getFileIcon } from '../icons/FileIcons';
 import { InspectionsCheckIcon, SplitRightIcon } from '../icons/JetBrainsIcons';
-import { X, ChevronDown, AlertCircle, AlertTriangle, CheckCircle2, GitCompare, Copy, ExternalLink, MinusCircle, Play, PanelBottom, LayoutGrid } from 'lucide-react';
+import { X, ChevronDown, AlertCircle, AlertTriangle, CheckCircle2, GitCompare, Copy, ExternalLink, MinusCircle, Play, PanelBottom, LayoutGrid, Lock } from 'lucide-react';
 import { TAB_DRAG_MIME } from '../../types/ide';
 import { DiffViewerModal } from './DiffViewerModal';
 import { subscribeDiagnostics, countBufferProblems, countMarkersForFile } from '../../utils/diagnostics';
@@ -178,15 +178,15 @@ export const EditorTabs: React.FC = () => {
 
               {/* Read-Only Lock Icon */}
               {(tab.isReadOnly || tab.isDecompiled) && (
-                <span title="Read-only library file" className="text-[10px] text-jb-textDim opacity-80 shrink-0 select-none">
-                  🔒
+                <span title="Read-only file" className="text-jb-textDim/80 shrink-0 select-none flex items-center">
+                  <Lock className="w-3 h-3" />
                 </span>
               )}
 
               {/* Modified Indicator Dot / Close Button */}
-              <div className="flex items-center ml-1">
+              <div className="flex items-center ml-1 relative w-4 h-4 justify-center shrink-0">
                 {modifiedIds.has(tab.id) && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-jb-blue mr-1 shrink-0" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-jb-blue group-hover:hidden" />
                 )}
                 <button
                   onClick={(e) => {
@@ -194,7 +194,13 @@ export const EditorTabs: React.FC = () => {
                     closeTab(tab.id);
                   }}
                   aria-label={`Close ${tab.name}`}
-                  className="w-4 h-4 rounded flex items-center justify-center text-jb-textDim hover:text-white hover:bg-jb-hover transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100"
+                  className={`w-4 h-4 rounded flex items-center justify-center text-jb-textDim hover:text-white hover:bg-jb-hover transition-all ${
+                    modifiedIds.has(tab.id)
+                      ? 'hidden group-hover:flex'
+                      : isActive
+                        ? 'opacity-70 hover:opacity-100'
+                        : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                  }`}
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -279,7 +285,7 @@ export const EditorTabs: React.FC = () => {
         </button>
         {moreOpen && (
           <div
-            className="fixed top-9 right-2 w-64 max-h-80 overflow-y-auto bg-jb-menu border border-jb-border/80 shadow-2xl rounded py-1 z-[300] text-[12px]"
+            className="fixed top-9 right-2 w-64 max-h-80 overflow-y-auto jb-menu-panel py-1 z-[300] text-[12px]"
             onClick={(e) => e.stopPropagation()}
           >
             {tabs.map((t) => (
@@ -301,7 +307,7 @@ export const EditorTabs: React.FC = () => {
       {contextMenu && (
         <div
           data-ctx-menu
-          className="fixed bg-jb-menu border border-jb-border/80 shadow-2xl rounded py-1 min-w-[200px] z-[300] text-[12px] text-jb-text select-none"
+          className="fixed jb-menu-panel py-1 min-w-[200px] z-[300] text-[12px] text-jb-text select-none"
           style={{ top: contextMenu.y, left: contextMenu.x }}
           onClick={(e) => e.stopPropagation()}
         >

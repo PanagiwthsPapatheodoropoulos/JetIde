@@ -8,8 +8,8 @@ const CSP = [
   "font-src 'self' data:",
   "connect-src 'self' ws: wss: ipc: http://ipc.localhost",
   "worker-src 'self' blob:",
-  "frame-src 'self'",
-  "object-src 'none'",
+  "frame-src 'self' blob: data:",
+  "object-src 'self' blob:",
   "base-uri 'none'",
   "form-action 'self'",
 ].join('; ');

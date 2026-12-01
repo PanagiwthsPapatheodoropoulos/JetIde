@@ -25,6 +25,7 @@ if (typeof window !== 'undefined') {
 }
 
 export const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
+export const PDF_EXT = /\.pdf$/i;
 
 // A tab dragged out into its own window arrives as `/?newwin=1&open=<workspace>&file=<path>` (read before the provider clears the query).
 export const BOOT_FILE: string | null = (() => {

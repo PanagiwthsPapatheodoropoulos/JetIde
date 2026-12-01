@@ -2,11 +2,12 @@ import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import Editor, { BeforeMount } from '@monaco-editor/react';
 import { useIDE } from '../../context/IDEContext';
 import { WelcomeScreen } from './WelcomeScreen';
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, Lock } from 'lucide-react';
 import { GitBlameGutter } from './GitBlameGutter';
 import { Breadcrumbs } from './Breadcrumbs';
 import { DiffViewerModal } from './DiffViewerModal';
 import { ImageViewer } from './ImageViewer';
+import { PdfViewer } from './PdfViewer';
 import { MarkdownPreview } from './MarkdownPreview';
 import { GitBlameLine, TabItem } from '../../types/ide';
 import { BuildSyncBanner } from './BuildSyncBanner';
@@ -407,21 +408,21 @@ export const MonacoEditor: React.FC = () => {
     </div>
   );
 
-  const readOnlyBanner = !activeTab.isImage && (activeTab.isDecompiled || activeTab.isReadOnly) && (
-    <div className="h-6 bg-[#2d2f34] border-b border-jb-border px-3 flex items-center justify-between text-[11px] text-jb-textDim select-none shrink-0">
+  const readOnlyBanner = !activeTab.isImage && !activeTab.isPdf && (activeTab.isDecompiled || activeTab.isReadOnly) && (
+    <div className="h-6 bg-jb-bar border-b border-jb-border px-3 flex items-center justify-between text-[11px] text-jb-textDim select-none shrink-0">
       <div className="flex items-center gap-1.5 truncate">
-        <span className="text-jb-amber text-[10px]">🔒</span>
+        <Lock className="w-3 h-3 text-jb-amber shrink-0" />
         <span className="text-jb-text font-mono text-[10.5px] truncate">
           {activeTab.decompiledBanner || 'Read-only library file. Editing is disabled.'}
         </span>
       </div>
-      <span className="text-[9.5px] font-semibold text-jb-textDim uppercase tracking-wider bg-[#222427] px-1.5 py-0.5 rounded border border-[#3b3e43] shrink-0">
+      <span className="text-[9.5px] font-semibold text-jb-textDim uppercase tracking-wider bg-jb-bg px-1.5 py-0.5 rounded border border-jb-border shrink-0">
         Read-Only
       </span>
     </div>
   );
 
-  const blameGutter = !activeTab.isImage && isBlameAnnotated && (
+  const blameGutter = !activeTab.isImage && !activeTab.isPdf && isBlameAnnotated && (
     <GitBlameGutter
       editor={editorRef.current}
       blameLines={blameLines}
@@ -434,6 +435,8 @@ export const MonacoEditor: React.FC = () => {
 
   const primaryEditor = activeTab.isImage ? (
     <ImageViewer filePath={activeTab.path} fileName={activeTab.name} />
+  ) : activeTab.isPdf ? (
+    <PdfViewer filePath={activeTab.path} fileName={activeTab.name} />
   ) : (activeTab.language === 'markdown' || activeTab.name.endsWith('.md')) && mdPreviewMode === 'preview' ? (
     <MarkdownPreview content={liveContent} filePath={activeTab.path} />
   ) : (activeTab.language === 'markdown' || activeTab.name.endsWith('.md')) && mdPreviewMode === 'split' ? (

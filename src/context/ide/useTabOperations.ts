@@ -9,7 +9,7 @@ import { pushRecentFile } from '../../utils/recentFiles';
 import { recordNav } from '../../store/navStore';
 import { notificationStore } from '../../store/notificationStore';
 import { confirmDialog } from '../../utils/dialogs';
-import { classifyFile, ensureGranted, IMAGE_EXT, normPath, readAutoSave } from './helpers';
+import { classifyFile, ensureGranted, IMAGE_EXT, PDF_EXT, normPath, readAutoSave } from './helpers';
 
 interface UseTabOperationsDeps {
   workspacePath: string;
@@ -86,6 +86,9 @@ export function useTabOperations(deps: UseTabOperationsDeps) {
               savedList.map(async item => {
                 if (IMAGE_EXT.test(item.path) || IMAGE_EXT.test(item.name)) {
                   return { id: item.path, path: item.path, name: item.name, language: 'image', isReadOnly: true, isImage: true } as TabItem;
+                }
+                if (PDF_EXT.test(item.path) || PDF_EXT.test(item.name)) {
+                  return { id: item.path, path: item.path, name: item.name, language: 'pdf', isReadOnly: true, isPdf: true } as TabItem;
                 }
                 try {
                   const res = await fetch(`/api/fs/read?path=${encodeURIComponent(item.path)}`);
@@ -168,6 +171,26 @@ export function useTabOperations(deps: UseTabOperationsDeps) {
         language: 'image',
         isReadOnly: true,
         isImage: true,
+      };
+      setTabs(prev => {
+        if (prev.some(t => normPath(t.path) === targetNorm)) return prev;
+        return [...prev, newTab];
+      });
+      if (latestOpenTargetRef.current === targetNorm) {
+        setActiveTabId(newTab.id);
+      }
+      return;
+    }
+
+    const isPdfDoc = PDF_EXT.test(filePath) || PDF_EXT.test(name);
+    if (isPdfDoc) {
+      const newTab: TabItem = {
+        id: filePath,
+        path: filePath,
+        name,
+        language: 'pdf',
+        isReadOnly: true,
+        isPdf: true,
       };
       setTabs(prev => {
         if (prev.some(t => normPath(t.path) === targetNorm)) return prev;

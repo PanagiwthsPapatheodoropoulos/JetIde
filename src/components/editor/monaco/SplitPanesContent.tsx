@@ -3,6 +3,7 @@ import Editor, { BeforeMount } from '@monaco-editor/react';
 import { X } from 'lucide-react';
 import { getFileIcon } from '../../icons/FileIcons';
 import { ImageViewer } from '../ImageViewer';
+import { PdfViewer } from '../PdfViewer';
 import { TabItem, TAB_DRAG_MIME } from '../../../types/ide';
 import { tabStore } from '../../../store/tabStore';
 import { MONACO_THEME } from '../../../theme/themeManager';
@@ -92,6 +93,8 @@ export const SplitPanesContent: React.FC<SplitPanesContentProps> = ({
       <div className="flex-1 w-full h-full relative overflow-hidden">
         {tab.isImage ? (
           <ImageViewer filePath={tab.path} fileName={tab.name} />
+        ) : tab.isPdf ? (
+          <PdfViewer filePath={tab.path} fileName={tab.name} />
         ) : (
           <Editor
             path={toModelUri(tab.path)}
@@ -176,6 +179,8 @@ export const SplitPanesContent: React.FC<SplitPanesContentProps> = ({
         <div className="flex-1 w-full h-full relative overflow-hidden">
           {splitTab.isImage ? (
             <ImageViewer filePath={splitTab.path} fileName={splitTab.name} />
+          ) : splitTab.isPdf ? (
+            <PdfViewer filePath={splitTab.path} fileName={splitTab.name} />
           ) : (
             <Editor
               path={toModelUri(splitTab.path)}

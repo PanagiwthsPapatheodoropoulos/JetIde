@@ -17,9 +17,11 @@ import {
 import { DiffHeader } from './diff/DiffHeader';
 import { ConflictMergeView } from './diff/ConflictMergeView';
 import { TwoWayDiffView } from './diff/TwoWayDiffView';
+import { BinaryDiffPreview } from './diff/BinaryDiffPreview';
 import { DiffGutterContextMenu } from './diff/DiffGutterContextMenu';
 import { computeConflictTargetLine, computeHunkReplacement } from './diff/hunkOperations';
 import { useConflictResolution } from './diff/useConflictResolution';
+import { IMAGE_EXT, PDF_EXT } from '../../context/ide/helpers';
 
 export type { DiffViewerModalProps, ChangeBlock, ConflictSegment };
 export { applyHunkToModified, parseConflictContent, buildMergedContent };
@@ -46,6 +48,10 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
   const [originalContent, setOriginalContent] = useState<string>('');
   const [modifiedContent, setModifiedContent] = useState<string>('');
   const [existsInHead, setExistsInHead] = useState<boolean>(true);
+  const [rightExists, setRightExists] = useState<boolean>(true);
+  const [isBinaryFile, setIsBinaryFile] = useState<boolean>(false);
+  const [headBytes, setHeadBytes] = useState<number | undefined>(undefined);
+  const [localBytes, setLocalBytes] = useState<number | undefined>(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [sideBySide, setSideBySide] = useState<boolean>(true);
   const [isBlameAnnotated, setIsBlameAnnotated] = useState<boolean>(false);
@@ -213,7 +219,10 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
       if (cancelRef.current) return;
 
       const inHead = headData.success && headData.existsInHead !== false;
-      const orig = inHead ? headData.content : '';
+      const orig = inHead && !headData.isBinary ? headData.content : '';
+      let binaryMode = Boolean(headData.isBinary || IMAGE_EXT.test(activeFile) || PDF_EXT.test(activeFile));
+      let rExists = Boolean(headData.localExists);
+      let rBytes: number | undefined = typeof headData.localBytes === 'number' ? headData.localBytes : undefined;
 
       // 2. Local working copy (prefer the debounced in-memory buffer so unsaved edits show up)
       let mod = '';
@@ -226,8 +235,14 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
           )
         ).json();
         if (cancelRef.current) return;
-        mod = rr.success && rr.existsInHead !== false ? rr.content : '';
+        rExists = rr.success && rr.existsInHead !== false;
+        if (rr.isBinary) binaryMode = true;
+        if (typeof rr.headBytes === 'number') rBytes = rr.headBytes;
+        mod = rExists && !rr.isBinary ? rr.content : '';
+      } else if (binaryMode) {
+        rExists = Boolean(headData.localExists);
       } else if (debouncedLiveContent !== undefined) {
+        rExists = true;
         mod = debouncedLiveContent;
       } else {
         const fullPath = isAbsolute(activeFile)
@@ -236,11 +251,17 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
         const localRes = await fetch(`/api/fs/read?path=${encodeURIComponent(fullPath)}`);
         const localData = await localRes.json();
         if (cancelRef.current) return;
+        if (localData.binary) binaryMode = true;
+        rExists = Boolean(localData.success || headData.localExists);
         mod = localData.success ? localData.content : '';
       }
 
       if (cancelRef.current) return;
       setExistsInHead(inHead);
+      setRightExists(rExists);
+      setIsBinaryFile(binaryMode);
+      setHeadBytes(typeof headData.headBytes === 'number' ? headData.headBytes : undefined);
+      setLocalBytes(rBytes);
       setOriginalContent(orig);
       setModifiedContent(mod);
     } catch (e) {
@@ -646,14 +667,17 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
   const fileName = activeFile.split(/[\\/]/).pop() || activeFile;
   const language = detectLanguage(fileName);
   const isIdentical = existsInHead && !isLoading && diffReady && changes.length === 0;
+  const gitRoot = repoPath || gitStatus?.repoPath || workspacePath || '';
+  const localFullPath = isAbsolute(activeFile) ? activeFile : joinPath(gitRoot, activeFile);
+  const showBinaryDiff = !conflictMode && (isBinaryFile || IMAGE_EXT.test(fileName) || PDF_EXT.test(fileName));
 
   return createPortal(
     <div
-      className="fixed inset-0 bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-6 z-[600] select-none font-sans"
+      className="fixed inset-0 jb-modal-backdrop flex items-center justify-center p-6 z-[600] select-none font-sans"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[95vw] lg:w-[1360px] h-[88vh] bg-jb-panel border border-jb-border rounded-lg shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-[95vw] lg:w-[1360px] h-[88vh] jb-modal-card modal-card overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         <DiffHeader
@@ -690,6 +714,21 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
             onCustomText={handleCustomText}
             onChooseAllConflicts={handleChooseAllConflicts}
             onApplyResolvedConflicts={handleApplyResolvedConflicts}
+          />
+        ) : showBinaryDiff ? (
+          <BinaryDiffPreview
+            activeFile={activeFile}
+            fileName={fileName}
+            gitRoot={gitRoot}
+            localFullPath={localFullPath}
+            refName={refName}
+            rightRef={rightRef}
+            existsInHead={existsInHead}
+            rightExists={rightExists}
+            headBytes={headBytes}
+            localBytes={localBytes}
+            isLoading={isLoading}
+            onJumpToSource={handleJumpToSource}
           />
         ) : (
           <TwoWayDiffView

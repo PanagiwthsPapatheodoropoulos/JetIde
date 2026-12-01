@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { ZoomIn, ZoomOut, RotateCcw, Maximize2 } from 'lucide-react';
 
 interface ImageViewerProps {
@@ -11,12 +11,26 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ filePath, fileName }) 
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
 
-  const rawUrl = useMemo(() => `/api/fs/raw?path=${encodeURIComponent(filePath)}&t=${Date.now()}`, [filePath]);
-
+  // Authenticated fetch (X-JetIDE-Token is added by the fetch watchdog) -> blob: URL.
+  // /api/fs/raw no longer needs a token exemption, so <img src="/api/fs/raw"> would 401.
   useEffect(() => {
     setDimensions(null);
     setError(null);
+    setBlobUrl(null);
+    const ctrl = new AbortController();
+    let made: string | null = null;
+    fetch(`/api/fs/raw?path=${encodeURIComponent(filePath)}`, { signal: ctrl.signal, cache: 'no-store' })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const blob = await r.blob();
+        if (ctrl.signal.aborted) return;
+        made = URL.createObjectURL(blob);
+        setBlobUrl(made);
+      })
+      .catch((e) => { if (e?.name !== 'AbortError') setError('Failed to load image preview'); });
+    return () => { ctrl.abort(); if (made) URL.revokeObjectURL(made); };
   }, [filePath]);
 
   const handleZoomIn = () => setZoom((z) => Math.min(10, Math.round((z + 0.25) * 100) / 100));
@@ -70,22 +84,22 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ filePath, fileName }) 
       </div>
 
       {/* Image canvas with checkerboard background */}
-      <div className="flex-1 overflow-auto flex items-center justify-center p-6 bg-[#18191b] relative">
+      <div className="flex-1 overflow-auto flex items-center justify-center p-6 bg-[rgb(var(--jb-canvas))] relative">
         <div
           className="relative max-w-full max-h-full flex items-center justify-center shadow-2xl rounded"
           style={{
-            backgroundImage: `linear-gradient(45deg, #222427 25%, transparent 25%), linear-gradient(-45deg, #222427 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #222427 75%), linear-gradient(-45deg, transparent 75%, #222427 75%)`,
+            backgroundImage: `linear-gradient(45deg, rgb(var(--jb-surface)) 25%, transparent 25%), linear-gradient(-45deg, rgb(var(--jb-surface)) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgb(var(--jb-surface)) 75%), linear-gradient(-45deg, transparent 75%, rgb(var(--jb-surface)) 75%)`,
             backgroundSize: '16px 16px',
             backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0px',
-            backgroundColor: '#1b1d20',
+            backgroundColor: 'rgb(var(--jb-panel))',
           }}
         >
           {error ? (
             <div className="p-8 text-center text-jb-red text-[13px]">{error}</div>
-          ) : (
+          ) : blobUrl ? (
             <img
               ref={imgRef}
-              src={rawUrl}
+              src={blobUrl}
               alt={fileName}
               onLoad={handleImageLoad}
               onError={() => setError('Failed to load image preview')}
@@ -99,7 +113,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ filePath, fileName }) 
               }}
               className="object-contain"
             />
-          )}
+          ) : null}
         </div>
       </div>
     </div>

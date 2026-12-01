@@ -14,6 +14,7 @@ import {
 } from '../../../utils/languageSyntax';
 import { monacoOptionsFrom, readEffectiveSettings } from '../../../utils/editorSettings';
 import { registerAiInline } from '../../../utils/aiInline';
+import { syncMonacoTheme } from '../../../theme/themeManager';
 
 // HEAD revision cache for the VCS gutter: `git show` spawns a process, so we never run it
 // per keystroke - the original content only changes on commit / checkout.
@@ -91,6 +92,7 @@ export const toModelUri = (p: string): string => {
 let monacoPrepared = false;   // beforeMount runs per <Editor> mount; the providers below are global to the shared monaco instance
 
 export function prepareMonacoDefaults(monaco: any, getWorkspacePath: () => string): void {
+  syncMonacoTheme(monaco);
   if (monacoPrepared) return;
   monacoPrepared = true;
   if (!monaco.languages.getLanguages().some((l: any) => l.id === 'toml')) {

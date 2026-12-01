@@ -18,6 +18,7 @@ export interface TabItem {
   isDecompiled?: boolean;
   decompiledBanner?: string;
   isImage?: boolean;
+  isPdf?: boolean;
   encoding?: string;   // 'utf8' | 'utf16le' | 'windows-1252' ...  (what the file is on disk)
   bom?: boolean;
   javaKind?: string;
