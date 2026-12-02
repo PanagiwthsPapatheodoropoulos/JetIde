@@ -76,6 +76,7 @@ export const ProjectContextMenu: React.FC<Props> = ({ target, x, y, onClose, onN
   const ext = target.name.includes('.') ? target.name.split('.').pop()!.toLowerCase() : '';
   const hasServer = isFile && LSP_LANGS.has(detectLanguage(target.name));
   const isImage = isFile && IMAGE_EXT.test(ext);
+  const isPdf = isFile && ext === 'pdf';
 
   const javaCtx = useMemo(
     () => JAVA_SRC.test(dir) || ext === 'java' || workspaceTree.some((n) => !n.isDir && JAVA_BUILD.test(n.name)),
@@ -190,6 +191,7 @@ export const ProjectContextMenu: React.FC<Props> = ({ target, x, y, onClose, onN
     { label: 'Open in Integrated Terminal', icon: <Terminal className={ico} />, run: () => fire('jetide:open-terminal', { cwd: dir }) },
     { label: getRevealLabel(), icon: <ExternalLink className={ico} />, run: () => revealInFileManager(target.path) },
     { label: 'Open in Image Viewer', hidden: !isImage, run: () => A.openFile(target.path, target.name) },
+    { label: 'Open in PDF Viewer', hidden: !isPdf, run: () => A.openFile(target.path, target.name) },
     { label: 'Build Tools', hidden: !buildCtx, run: () => A.setActiveToolWindow('buildtools') },
     { label: 'Reload from Disk', icon: <RefreshCw className={ico} />,
       run: async () => {
@@ -221,7 +223,7 @@ export const ProjectContextMenu: React.FC<Props> = ({ target, x, y, onClose, onN
             : it.shortcut && <span className="text-[10px] text-jb-textDim font-mono shrink-0">{it.shortcut}</span>}
         </button>
         {it.sub && openSub === i && !it.disabled && (
-          <div className={`absolute top-0 ${flip ? 'right-full -mr-1' : 'left-full -ml-1'} w-60 bg-jb-menu border border-jb-border rounded-md shadow-2xl py-1 z-10`}>
+          <div className={`absolute top-0 ${flip ? 'right-full -mr-1' : 'left-full -ml-1'} w-60 jb-menu-panel py-1 z-10`}>
             {render(tidy(it.sub), false)}
           </div>
         )}
@@ -232,7 +234,7 @@ export const ProjectContextMenu: React.FC<Props> = ({ target, x, y, onClose, onN
     <div
       ref={ref}
       data-ctx-menu
-      className="fixed z-[9999] w-60 bg-jb-menu border border-jb-border rounded-md shadow-2xl py-1 text-[12px] font-sans select-none"
+      className="fixed z-[9999] w-60 jb-menu-panel py-1 text-[12px] font-sans select-none"
       style={{ left: pos.left, top: pos.top }}
       onContextMenu={(e) => e.preventDefault()}
       onClick={(e) => e.stopPropagation()}

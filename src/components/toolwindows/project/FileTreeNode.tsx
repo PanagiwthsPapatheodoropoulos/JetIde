@@ -251,8 +251,14 @@ const FileTreeNodeImpl: React.FC<FileTreeNodeProps> = ({ node, level }) => {
         tabIndex={0}
         onKeyDown={handleKeyDown}
         style={{ paddingLeft: `${level * 14 + 6}px` }}
-        className={`flex items-center gap-1.5 py-0.5 pr-2 cursor-pointer text-[12.5px] rounded-sm group relative outline-none focus:ring-1 focus:ring-jb-blue/40 ${
-          dropOver ? 'bg-jb-blue/20 ring-1 ring-jb-blue' : isActive ? 'bg-[#2e436e] text-white font-medium' : menu ? 'bg-jb-hover' : 'hover:bg-jb-hover'
+        className={`flex items-center gap-1.5 py-[3px] pr-2 mx-1 my-[1px] cursor-pointer text-[12.5px] rounded-md group relative outline-none focus-visible:ring-1 focus-visible:ring-jb-blue/60 transition-colors ${
+          dropOver
+            ? 'bg-jb-blue/20 ring-1 ring-jb-blue'
+            : isActive
+              ? 'bg-jb-selection text-white font-medium'
+              : menu
+                ? 'bg-jb-hover'
+                : 'hover:bg-jb-hover/80'
         }`}
       >
         {node.isDir ? (

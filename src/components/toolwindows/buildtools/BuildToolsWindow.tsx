@@ -49,7 +49,7 @@ export const BuildToolsWindow: React.FC = () => {
   const run = (name: string, command: string, args: string[], cwd: string) => void executeRun({ name, command, args, cwd });
   const isOpen = (k: string, def = false) => open[k] ?? def;
   const toggle = (k: string, def = false) => setOpen((o) => ({ ...o, [k]: !(o[k] ?? def) }));
-  const empty = data && !data.maven.length && !data.gradle?.length && !data.cargo.length && !data.go.length;
+  const empty = data && !data.maven.length && !data.gradle?.length && !data.cargo.length && !data.go.length && !data.cmake?.length && !data.dotnet?.length;
 
   return (
     <div className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-[13px] overflow-hidden font-sans">
@@ -59,7 +59,7 @@ export const BuildToolsWindow: React.FC = () => {
       </div>
       <div className="flex-1 overflow-y-auto pb-3">
         {!data && !loading && <div className="p-4 text-jb-textDim text-[12px]">Could not read the project.</div>}
-        {empty && <div className="p-4 text-jb-textDim text-[12px]">No pom.xml, Cargo.toml or go.mod found.</div>}
+        {empty && <div className="p-4 text-jb-textDim text-[12px]">No pom.xml, build.gradle, Cargo.toml, go.mod, CMakeLists.txt or .csproj/.sln found.</div>}
 
         {data?.maven.map((p) => {
           const k = `mvn:${p.dir}`;

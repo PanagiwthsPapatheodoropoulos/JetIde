@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Folder, GitBranch, GitCommit, X } from 'lucide-react';
+import { useIDE } from '../../../context/IDEContext';
+import { isAbsolute, joinPath } from '../../../utils/paths';
 import { DiffViewerModal } from '../../editor/DiffViewerModal';
 import {
   ForcePushConfirmDialog,
@@ -36,11 +38,12 @@ export const PushModal: React.FC<{
   onPush: (targets: PushTargetOption[]) => void;
   onClose: () => void;
 }> = ({ repo, onPush, onClose }) => {
+  const { openFile } = useIDE();
   const [repos, setRepos] = useState<RepoPushState[]>([]);
   const [selectedRepoPath, setSelectedRepoPath] = useState<string>(repo);
   const [selectedHash, setSelectedHash] = useState<string>('');
   const [files, setFiles] = useState<PushFile[]>([]);
-  const [diffFile, setDiffFile] = useState<{ path: string; hash: string; repo: string } | null>(null);
+  const [diffFile, setDiffFile] = useState<{ path: string; hash: string; repo: string; root?: boolean } | null>(null);
 
   // Global options
   const [force, setForce] = useState(false);
@@ -156,17 +159,28 @@ export const PushModal: React.FC<{
     }
   }, [activeRepo?.path, activeRepo?.commits]);
 
+  const [commitParent, setCommitParent] = useState<string | null | undefined>(undefined);
+
   // 3. Load commit details for selected commit
   useEffect(() => {
     if (!activeRepo || !selectedHash) {
       setFiles([]);
+      setCommitParent(undefined);
       return;
     }
     let alive = true;
     fetch(`/api/git/commit-details?path=${encodeURIComponent(activeRepo.path)}&hash=${encodeURIComponent(selectedHash)}`)
       .then((r) => r.json())
-      .then((d) => alive && setFiles(d.files || []))
-      .catch(() => alive && setFiles([]));
+      .then((d) => {
+        if (!alive) return;
+        setFiles(d.files || []);
+        setCommitParent(d.parent ?? null);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setFiles([]);
+        setCommitParent(undefined);
+      });
     return () => { alive = false; };
   }, [activeRepo?.path, selectedHash]);
 
@@ -198,9 +212,9 @@ export const PushModal: React.FC<{
 
   return (
     <>
-      <div className="fixed inset-0 bg-black/60 z-[240] flex items-center justify-center p-4 font-sans select-none" onClick={onClose}>
+      <div className="fixed inset-0 jb-modal-backdrop z-[240] flex items-center justify-center p-4 font-sans select-none" onClick={onClose}>
         <div
-          className="w-full max-w-5xl h-[620px] bg-jb-panel border border-jb-border rounded-lg shadow-2xl flex flex-col text-jb-text text-[12px] overflow-hidden"
+          className="w-full max-w-5xl h-[620px] jb-modal-card modal-card flex flex-col text-jb-text text-[12px] overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}
@@ -351,7 +365,14 @@ export const PushModal: React.FC<{
               files={files}
               selectedHash={selectedHash}
               activeRepoPath={activeRepo?.path}
-              onOpenDiff={setDiffFile}
+              onOpenDiff={(f) => setDiffFile({ ...f, root: commitParent === null })}
+              onOpenFile={(relPath) => {
+                if (!activeRepo?.path) return;
+                const full = isAbsolute(relPath) ? relPath : joinPath(activeRepo.path, relPath);
+                const name = relPath.split(/[\\/]/).pop() || relPath;
+                void openFile(full, name);
+                onClose();
+              }}
             />
           </div>
 
@@ -409,15 +430,15 @@ export const PushModal: React.FC<{
             <div className="flex items-center gap-2">
               <button
                 onClick={onClose}
-                className="px-3 py-1.5 rounded hover:bg-jb-hover text-jb-text hover:text-white transition-colors"
+                className="px-3.5 py-1.5 jb-btn-secondary text-[12px]"
               >
                 Cancel
               </button>
               <button
                 disabled={!anyRepoSelected || anyInvalid || (totalCommitsToPush === 0 && !enabledRepos.some((r) => r.remote && !r.remoteBranches.includes(`${r.remote}/${r.targetBranch}`)))}
                 onClick={handlePush}
-                className={`px-4 py-1.5 rounded text-white font-medium transition-colors disabled:opacity-40 ${
-                  force ? 'bg-amber-600 hover:bg-amber-700' : 'bg-jb-blue hover:bg-blue-600'
+                className={`px-4 py-1.5 rounded-md text-white font-medium transition-all disabled:opacity-40 shadow-sm ${
+                  force ? 'bg-amber-600 hover:bg-amber-500 border border-white/15' : 'jb-btn-primary'
                 }`}
               >
                 {force ? 'Force Push…' : totalCommitsToPush > 0 ? `Push (${totalCommitsToPush})` : 'Push'}
@@ -454,7 +475,7 @@ export const PushModal: React.FC<{
           fileList={files.map((f) => f.path)}
           onNavigateFile={(next) => setDiffFile((prev) => (prev ? { ...prev, path: next } : null))}
           repoPath={diffFile.repo}
-          refName={`${diffFile.hash}^`}
+          refName={diffFile.root ? '4b825dc642cb6eb9a060e54bf8d69288fbee4904' : `${diffFile.hash}^`}
           rightRef={diffFile.hash}
           onClose={() => setDiffFile(null)}
         />

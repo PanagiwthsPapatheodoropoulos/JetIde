@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useIDE } from '../../context/IDEContext';
 import { GitCommit as CommitIcon, GitBranch, Search, RefreshCw, ChevronDown, ChevronRight, ChevronLeft, Plus, Tag, Star, GitCompare } from 'lucide-react';
+import { getFileIcon } from '../icons/FileIcons';
 import { DiffViewerModal } from '../editor/DiffViewerModal';
 import { joinPath } from '../../utils/paths';
 import { promptDialog } from '../../utils/dialogs';
@@ -322,16 +323,24 @@ export const GitLogView: React.FC = () => {
                   <div className="font-mono text-jb-amber">{selected.hash}</div>
                 </div>
                 <div className="text-[11px] uppercase text-jb-textDim border-t border-jb-border pt-2 mb-1 flex justify-between"><span>Changes</span><span className="normal-case">{details?.stat}</span></div>
-                {(details?.files ?? []).map((f, i) => (
-                  <div key={i} className="group flex items-center gap-2 px-1.5 py-1 rounded hover:bg-jb-hover cursor-pointer"
-                    onClick={() => openFile(joinPath(repo, f.path), f.path.split(/[\\/]/).pop() || f.path)}
-                    onDoubleClick={(e) => { e.stopPropagation(); setDiffFile(f.path); }}>
-                    <span className={`text-[10px] font-bold ${f.status === 'A' ? 'text-jb-green' : f.status === 'D' ? 'text-jb-red' : 'text-jb-blue'}`}>{f.status}</span>
-                    <span className="truncate flex-1" title={f.path}>{f.path}</span>
-                    <button className="opacity-0 group-hover:opacity-100 text-jb-blue" title="Show diff of this commit" onClick={(e) => { e.stopPropagation(); setDiffLocal(false); setDiffFile(f.path); }}><GitCompare className="w-3.5 h-3.5" /></button>
-                    <button className="opacity-0 group-hover:opacity-100 text-jb-amber text-[10px] font-semibold" title="Compare with local working copy" onClick={(e) => { e.stopPropagation(); setDiffLocal(true); setDiffFile(f.path); }}>vs Local</button>
-                  </div>
-                ))}
+                {(details?.files ?? []).map((f, i) => {
+                  const fn = f.path.split(/[\\/]/).pop() || f.path;
+                  const isDel = f.status === 'D';
+                  return (
+                    <div
+                      key={i}
+                      className="group flex items-center gap-2 px-1.5 py-1 rounded-md hover:bg-jb-hover cursor-pointer"
+                      onClick={() => { if (!isDel) void openFile(joinPath(repo, f.path), fn); else { setDiffLocal(false); setDiffFile(f.path); } }}
+                      onDoubleClick={(e) => { e.stopPropagation(); setDiffLocal(false); setDiffFile(f.path); }}
+                    >
+                      <span className={`text-[10px] font-mono font-bold w-3 text-center shrink-0 ${f.status === 'A' ? 'text-jb-green' : isDel ? 'text-jb-red' : 'text-jb-blue'}`}>{f.status}</span>
+                      <span className="shrink-0 w-4 h-4 flex items-center justify-center">{getFileIcon(fn)}</span>
+                      <span className={`truncate flex-1 font-mono text-[11px] ${isDel ? 'text-jb-vcsDeleted/85 line-through' : 'text-jb-text group-hover:text-white'}`} title={f.path}>{f.path}</span>
+                      <button className="opacity-0 group-hover:opacity-100 text-jb-blue p-0.5 rounded hover:bg-jb-panel" title="Show diff of this commit" onClick={(e) => { e.stopPropagation(); setDiffLocal(false); setDiffFile(f.path); }}><GitCompare className="w-3.5 h-3.5" /></button>
+                      <button className="opacity-0 group-hover:opacity-100 text-jb-amber text-[10px] font-semibold px-1 rounded hover:bg-jb-panel" title="Compare with local working copy" onClick={(e) => { e.stopPropagation(); setDiffLocal(true); setDiffFile(f.path); }}>vs Local</button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

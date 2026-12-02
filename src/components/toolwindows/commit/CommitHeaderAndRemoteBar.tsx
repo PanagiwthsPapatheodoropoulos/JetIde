@@ -87,7 +87,7 @@ export const CommitHeaderAndRemoteBar: React.FC<CommitHeaderAndRemoteBarProps> =
               </span>
             </div>
             <span
-              className="px-1 py-0.2 text-[9.5px] font-mono rounded bg-jb-bg border border-jb-border/70 text-jb-textDim shrink-0"
+              className="px-1.5 py-0.5 text-[9.5px] font-mono rounded bg-jb-bg border border-jb-border text-jb-textDim shrink-0"
               title={`Remote name: ${remoteHostDetails.remoteName}`}
             >
               {remoteHostDetails.remoteName}

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useIDE } from '../../../context/IDEContext';
-import { CheckSquare, Square, MinusSquare, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
+import { ChevronDown, ChevronRight, AlertTriangle, Plus } from 'lucide-react';
 import { parseGitRemoteHost, Remote, GitHostDetails } from '../../../utils/gitHost';
 import { ManageRemotesModal } from '../../modals/ManageRemotesModal';
 import { DiffViewerModal } from '../../editor/DiffViewerModal';
@@ -11,6 +11,7 @@ import { confirmDialog } from '../../../utils/dialogs';
 import { CommitHeaderAndRemoteBar } from './CommitHeaderAndRemoteBar';
 import { CommitFileRow, isExcludedInternal } from './CommitFileRow';
 import { CommitContextMenu, CommitContextMenuState } from './CommitContextMenu';
+import { VirtualRows } from '../../common/VirtualRows';
 
 export const CommitWindow: React.FC = () => {
   const {
@@ -267,7 +268,8 @@ export const CommitWindow: React.FC = () => {
       setDiffFile(focusedFile);
     } else if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'a' && unversioned.includes(focusedFile)) {
       e.preventDefault();
-      await addToVcs(focusedFile);
+      const selUnv = unversioned.filter((f) => selectedFiles.has(f));
+      await addToVcs(selectedFiles.has(focusedFile) && selUnv.length > 1 ? selUnv : focusedFile);
     } else if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       const targets = selectedFiles.has(focusedFile) && selectedFiles.size > 1
@@ -284,6 +286,7 @@ export const CommitWindow: React.FC = () => {
     <div
       tabIndex={-1}
       onKeyDown={handleKey}
+      onContextMenu={(e) => e.preventDefault()}
       className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-[13px] overflow-hidden outline-none"
     >
       <CommitHeaderAndRemoteBar
@@ -327,18 +330,16 @@ export const CommitWindow: React.FC = () => {
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-jb-textDim" />
               )}
-              <div
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleGroup(changes);
-                }}
-                className="cursor-pointer flex items-center"
-              >
-                {changesCheckState === 'all' && <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />}
-                {changesCheckState === 'some' && <MinusSquare className="w-3.5 h-3.5 text-jb-blue" />}
-                {changesCheckState === 'none' && <Square className="w-3.5 h-3.5 text-jb-textDim" />}
-              </div>
-              <span className="tracking-wide">Changes ({changes.length})</span>
+              <input
+                type="checkbox"
+                checked={changesCheckState === 'all'}
+                ref={(el) => { if (el) el.indeterminate = changesCheckState === 'some'; }}
+                onChange={() => toggleGroup(changes)}
+                onClick={(e) => e.stopPropagation()}
+                aria-label="Select all tracked changes"
+                className="jb-checkbox"
+              />
+              <span className="tracking-wide tabular-nums">Changes ({changes.length})</span>
             </div>
           </div>
 
@@ -349,20 +350,30 @@ export const CommitWindow: React.FC = () => {
                   No tracked changes
                 </div>
               ) : (
-                changes.map((file) => (
-                  <CommitFileRow
-                    key={file}
-                    file={file}
-                    isUnv={false}
-                    isChecked={selectedFiles.has(file)}
-                    isFocused={focusedFile === file}
-                    fileStatuses={gitStatus?.fileStatuses}
-                    onSelectAndToggle={(f) => { setFocusedFile(f); toggleFile(f); }}
-                    onToggleCheckbox={toggleFile}
-                    onOpenDiff={setDiffFile}
-                    onContextMenu={handleContextMenu}
-                  />
-                ))
+                <VirtualRows
+                  items={changes}
+                  rowHeight={24}
+                  maxHeight={320}
+                  className="space-y-0.5"
+                  renderRow={(file) => (
+                    <CommitFileRow
+                      key={file}
+                      file={file}
+                      isUnv={false}
+                      isChecked={selectedFiles.has(file)}
+                      isFocused={focusedFile === file}
+                      fileStatuses={gitStatus?.fileStatuses}
+                      onSelectAndToggle={(f) => { setFocusedFile(f); toggleFile(f); }}
+                      onToggleCheckbox={toggleFile}
+                      onOpenDiff={setDiffFile}
+                      onOpenFile={(f) => {
+                        const fn = f.split(/[\\/]/).pop() || f;
+                        void openFile(getFullPath(f), fn);
+                      }}
+                      onContextMenu={handleContextMenu}
+                    />
+                  )}
+                />
               )}
             </div>
           )}
@@ -373,6 +384,18 @@ export const CommitWindow: React.FC = () => {
           <div
             className="flex items-center justify-between py-1 px-1.5 hover:bg-jb-hover/60 rounded cursor-pointer text-[12px] font-semibold text-jb-text"
             onClick={() => setIsUnversionedOpen(!isUnversionedOpen)}
+            onContextMenu={(e) => {
+              if (!unversioned.length) return;
+              e.preventDefault();
+              e.stopPropagation();
+              setContextMenu({
+                x: Math.min(e.clientX, window.innerWidth - 240),
+                y: Math.min(e.clientY, window.innerHeight - 260),
+                file: unversioned[0],
+                isUnversioned: true,
+                isGroup: true,
+              });
+            }}
           >
             <div className="flex items-center gap-1.5">
               {isUnversionedOpen ? (
@@ -380,19 +403,35 @@ export const CommitWindow: React.FC = () => {
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-jb-textDim" />
               )}
-              <div
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleGroup(unversioned);
-                }}
-                className="cursor-pointer flex items-center"
-              >
-                {unversionedCheckState === 'all' && <CheckSquare className="w-3.5 h-3.5 text-jb-blue" />}
-                {unversionedCheckState === 'some' && <MinusSquare className="w-3.5 h-3.5 text-jb-blue" />}
-                {unversionedCheckState === 'none' && <Square className="w-3.5 h-3.5 text-jb-textDim" />}
-              </div>
-              <span className="tracking-wide text-[#73C991]">Unversioned Files ({unversioned.length})</span>
+              <input
+                type="checkbox"
+                checked={unversionedCheckState === 'all'}
+                ref={(el) => { if (el) el.indeterminate = unversionedCheckState === 'some'; }}
+                onChange={() => toggleGroup(unversioned)}
+                onClick={(e) => e.stopPropagation()}
+                aria-label="Select all unversioned files"
+                className="jb-checkbox"
+              />
+              <span className="tracking-wide text-jb-vcsNew tabular-nums">Unversioned Files ({unversioned.length})</span>
             </div>
+            {unversioned.length > 0 && (() => {
+              const selUnv = unversioned.filter((f) => selectedFiles.has(f));
+              const targets = selUnv.length > 0 ? selUnv : unversioned;
+              return (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void addToVcs(targets);
+                  }}
+                  className="px-1.5 py-0.5 rounded text-[10.5px] font-medium text-jb-green hover:bg-jb-green/15 flex items-center gap-1 shrink-0"
+                  title={selUnv.length > 0 ? `Add ${selUnv.length} selected file(s) to VCS` : `Add all ${unversioned.length} unversioned files to VCS`}
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add{selUnv.length > 0 ? ` (${selUnv.length})` : ' all'}</span>
+                </button>
+              );
+            })()}
           </div>
 
           {isUnversionedOpen && (
@@ -402,20 +441,30 @@ export const CommitWindow: React.FC = () => {
                   No unversioned files
                 </div>
               ) : (
-                unversioned.map((file) => (
-                  <CommitFileRow
-                    key={file}
-                    file={file}
-                    isUnv={true}
-                    isChecked={selectedFiles.has(file)}
-                    isFocused={focusedFile === file}
-                    fileStatuses={gitStatus?.fileStatuses}
-                    onSelectAndToggle={(f) => { setFocusedFile(f); toggleFile(f); }}
-                    onToggleCheckbox={toggleFile}
-                    onOpenDiff={setDiffFile}
-                    onContextMenu={handleContextMenu}
-                  />
-                ))
+                <VirtualRows
+                  items={unversioned}
+                  rowHeight={24}
+                  maxHeight={320}
+                  className="space-y-0.5"
+                  renderRow={(file) => (
+                    <CommitFileRow
+                      key={file}
+                      file={file}
+                      isUnv={true}
+                      isChecked={selectedFiles.has(file)}
+                      isFocused={focusedFile === file}
+                      fileStatuses={gitStatus?.fileStatuses}
+                      onSelectAndToggle={(f) => { setFocusedFile(f); toggleFile(f); }}
+                      onToggleCheckbox={toggleFile}
+                      onOpenDiff={setDiffFile}
+                      onOpenFile={(f) => {
+                        const fn = f.split(/[\\/]/).pop() || f;
+                        void openFile(getFullPath(f), fn);
+                      }}
+                      onContextMenu={handleContextMenu}
+                    />
+                  )}
+                />
               )}
             </div>
           )}
@@ -423,26 +472,26 @@ export const CommitWindow: React.FC = () => {
       </div>
 
       {/* COMMIT MESSAGE & ACTIONS */}
-      <div className="p-2 border-t border-jb-border bg-jb-sidebar flex flex-col gap-2 shrink-0">
+      <div className="p-2.5 border-t border-jb-border bg-jb-sidebar flex flex-col gap-2 shrink-0">
         <textarea
           rows={3}
           placeholder="Commit message"
           value={commitMsg}
           onChange={(e) => setCommitMsg(e.target.value)}
-          className="w-full bg-jb-bg border border-jb-border rounded p-2 text-white text-[12px] outline-none focus:border-jb-blue resize-none placeholder:text-jb-textDim"
+          className="w-full bg-jb-bg border border-jb-border rounded-md p-2 text-white text-[12px] outline-none focus:border-jb-blue focus:ring-1 focus:ring-jb-blue/40 resize-none placeholder:text-jb-textDim transition-all"
         />
 
         <div className="flex items-center justify-between text-[11px] text-jb-textDim">
-          <label className="flex items-center gap-1 cursor-pointer">
+          <label className="flex items-center gap-1.5 cursor-pointer hover:text-jb-text">
             <input
               type="checkbox"
               checked={amend}
               onChange={(e) => onAmendToggle(e.target.checked)}
-              className="accent-jb-blue"
+              className="jb-checkbox"
             />
             <span>Amend</span>
           </label>
-          <span className="text-[11px] text-jb-textDim">
+          <span className="text-[11px] text-jb-textDim tabular-nums">
             {selectedFiles.size} of {changes.length + unversioned.length} selected
           </span>
         </div>
@@ -450,7 +499,7 @@ export const CommitWindow: React.FC = () => {
         {commitMsg.split('\n')[0].length > 72 && (
           <div className="text-[10.5px] text-jb-amber flex items-center gap-1">
             <AlertTriangle className="w-3 h-3" />
-            <span>Commit subject line exceeds 72 characters ({commitMsg.split('\n')[0].length})</span>
+            <span className="tabular-nums">Commit subject line exceeds 72 characters ({commitMsg.split('\n')[0].length})</span>
           </div>
         )}
 
@@ -458,14 +507,14 @@ export const CommitWindow: React.FC = () => {
           <button
             onClick={() => handleCommit(false)}
             disabled={(!commitMsg.trim() && !amend) || (selectedFiles.size === 0 && !amend)}
-            className="flex-1 py-1.5 bg-jb-blue hover:bg-blue-600 disabled:opacity-40 text-white rounded font-medium text-[12px] transition-colors shadow-sm"
+            className="flex-1 py-1.5 jb-btn-primary text-[12px]"
           >
             Commit
           </button>
           <button
             onClick={() => handleCommit(true)}
             disabled={(!commitMsg.trim() && !amend) || (selectedFiles.size === 0 && !amend)}
-            className="flex-1 py-1.5 bg-[#2A3E66] hover:bg-[#344E80] disabled:opacity-40 text-white rounded font-medium text-[12px] transition-colors shadow-sm"
+            className="flex-1 py-1.5 jb-btn-secondary text-[12px]"
           >
             Commit & Push
           </button>
@@ -476,6 +525,7 @@ export const CommitWindow: React.FC = () => {
         <CommitContextMenu
           contextMenu={contextMenu}
           selectedFiles={selectedFiles}
+          unversioned={unversioned}
           workspacePath={workspacePath}
           getFullPath={getFullPath}
           addToVcs={addToVcs}
