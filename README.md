@@ -72,5 +72,5 @@ Bug reports, suggestions, and feedback are welcome via GitHub Issues.
 
 ## License
 
-Copyright (c) 2026 Takis. All Rights Reserved.  
+Copyright (c) 2026 Panagiwths Papatheodoropoulos. All Rights Reserved.  
 Strictly for personal portfolio showcase and personal non-commercial evaluation. See [LICENSE](LICENSE) for full terms.
