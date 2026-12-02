@@ -22,6 +22,8 @@ import { validatePack } from '../src/utils/profiles';
 import { shq } from '../server/security/shellQuote';
 import { isPrivateAddr } from '../server/lspBootstrap/lspBootstrap';
 import { resolveSpawn } from '../server/platform/spawnUtil';
+import { isReadOnlySql, splitSqlStatements } from '../server/devtools/dbState';
+import { assertAiBaseUrl } from '../server/ai/config';
 
 describe('regexIsSafe', () => {
   it('rejects nested quantifiers', () => {
@@ -488,8 +490,12 @@ describe('Project Templates Registry', () => {
   it('provides starter files and build configuration for every template', () => {
     for (const t of PROJECT_TEMPLATES) {
       if (t.remote) continue;
-      const files = t.files('sample_project');
-      expect(Object.keys(files).length).toBeGreaterThan(0);
+      if (t.postInitFirst) {
+        expect(typeof t.postInitCmd).toBe('function');
+      } else {
+        const files = t.files('sample_project');
+        expect(Object.keys(files).length).toBeGreaterThan(0);
+      }
       expect(t.entryFile).toBeTruthy();
     }
   });
@@ -739,6 +745,34 @@ describe('Build Tools & Toolchain Inspector', () => {
       expect(pack.settings?.['formatter.cpp']).toBeUndefined();
       expect(pack.settings?.terminalProfiles).toBeUndefined();
       expect(pack.settings?.customCommand).toBeUndefined();
+    });
+  });
+
+  describe('SQL Read-Only & Splitting Guard', () => {
+    it('blocks MySQL executable comments, stacked writes, and PRAGMA writes', () => {
+      expect(isReadOnlySql('SELECT * FROM users')).toBe(true);
+      expect(isReadOnlySql('/* benign comment */ SELECT 1')).toBe(true);
+      expect(isReadOnlySql('SELECT 1; /*!50001 DELETE FROM users */')).toBe(false);
+      expect(isReadOnlySql('WITH deleted AS (DELETE FROM users RETURNING *) SELECT * FROM deleted')).toBe(false);
+      expect(isReadOnlySql('PRAGMA journal_mode = WAL')).toBe(false);
+      expect(isReadOnlySql('PRAGMA table_info(users)')).toBe(true);
+    });
+
+    it('splits statements cleanly even with semicolons inside strings or executable comments', () => {
+      expect(splitSqlStatements("SELECT 'a;b'; SELECT 2")).toEqual(["SELECT 'a;b'", 'SELECT 2']);
+      expect(splitSqlStatements('SELECT 1; /*!50001 INSERT INTO t VALUES (1) */')).toEqual([
+        'SELECT 1',
+        'INSERT INTO t VALUES (1)',
+      ]);
+    });
+  });
+
+  describe('AI Base URL Guard', () => {
+    it('rejects private/metadata and plain remote HTTP URLs while permitting local loopback', async () => {
+      await expect(assertAiBaseUrl('http://169.254.169.254/latest')).rejects.toThrow(/https/i);
+      await expect(assertAiBaseUrl('https://127.0.0.1:8443/v1')).resolves.toBe('https://127.0.0.1:8443/v1');
+      await expect(assertAiBaseUrl('http://localhost:11434/v1/')).resolves.toBe('http://localhost:11434/v1');
+      await expect(assertAiBaseUrl('http://api.openai.com/v1')).rejects.toThrow(/https/i);
     });
   });
 });

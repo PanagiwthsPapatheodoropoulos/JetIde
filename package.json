@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Universal desktop IDE with Monaco IntelliSense and real language servers",
   "author": "JetIDE Contributors",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://jetide.dev",
   "repository": {
     "type": "git",

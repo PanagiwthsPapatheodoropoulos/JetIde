@@ -25,13 +25,14 @@ Set-ItemProperty -Path "$appKey\shell\open\command" -Name "(Default)" -Value "`"
 New-Item -Path "$appKey\SupportedTypes" -Force | Out-Null
 Set-ItemProperty -Path "$appKey\SupportedTypes" -Name "*" -Value ""
 
-# 2. Explorer Context Menu: Files (*\shell\JetIDE)
-$fileMenuKey = "HKCU:\Software\Classes\*\shell\JetIDE"
-New-Item -Path $fileMenuKey -Force | Out-Null
-Set-ItemProperty -Path $fileMenuKey -Name "(Default)" -Value "Open with JetIDE"
-Set-ItemProperty -Path $fileMenuKey -Name "Icon" -Value "$iconPath,0"
-New-Item -Path "$fileMenuKey\command" -Force | Out-Null
-Set-ItemProperty -Path "$fileMenuKey\command" -Name "(Default)" -Value "`"$targetExe`" `"%1`""
+# 2. Explorer Context Menu: Files (*\shell\JetIDE) - use .NET Registry API so PowerShell does not treat '*' as a wildcard
+$fileMenuSub = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Software\Classes\*\shell\JetIDE")
+$fileMenuSub.SetValue("", "Open with JetIDE")
+$fileMenuSub.SetValue("Icon", "$iconPath,0")
+$fileMenuSub.Close()
+$fileCmdSub = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Software\Classes\*\shell\JetIDE\command")
+$fileCmdSub.SetValue("", "`"$targetExe`" `"%1`"")
+$fileCmdSub.Close()
 
 # 3. Explorer Context Menu: Folders (Directory\shell\JetIDE and Directory\Background\shell\JetIDE)
 $dirMenuKey = "HKCU:\Software\Classes\Directory\shell\JetIDE"
@@ -105,4 +106,16 @@ $shortcut.Description = "JetIDE - Universal JetBrains Desktop IDE"
 $shortcut.Save()
 
 Write-Host "Created Desktop Shortcut: $shortcutPath" -ForegroundColor Green
+
+# Notify Explorer of file association / context menu changes
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class ShellNotify {
+    [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+}
+"@
+[ShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+
 Write-Host "JetIDE registered successfully in Windows 'Open with' and Explorer Context Menu!" -ForegroundColor Green
