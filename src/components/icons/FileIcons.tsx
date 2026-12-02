@@ -1,334 +1,412 @@
 import React from 'react';
 import { useIconTheme, resolveIcon } from '../../utils/iconTheme';
 
-// Authentic JetBrains file type SVG icons
-export const JavaClassIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
-  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <circle cx="8" cy="8" r="7" fill="#4B8BF4"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="10" fontWeight="bold" fontFamily="sans-serif">C</text>
+type IconProps = { className?: string };
+
+const JavaBadge: React.FC<{ bg: string; ring: string; children: React.ReactNode; className?: string }> = ({
+  bg,
+  ring,
+  children,
+  className = 'w-4 h-4',
+}) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" shapeRendering="geometricPrecision">
+    <circle cx="8" cy="8" r="6.75" fill={bg} stroke={ring} strokeWidth="0.7" />
+    {children}
   </svg>
 );
 
-export const JavaInterfaceIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const JavaClassIcon: React.FC<IconProps> = ({ className }) => (
+  <JavaBadge className={className} bg="#3B82F6" ring="#60A5FA">
+    <path d="M10.4 5.7A2.9 2.9 0 0 0 8.2 4.7C6.4 4.7 5.2 6 5.2 8s1.2 3.3 3 3.3c.9 0 1.7-.4 2.2-1" stroke="#FFF" strokeWidth="1.6" strokeLinecap="round" />
+  </JavaBadge>
+);
+
+export const JavaInterfaceIcon: React.FC<IconProps> = ({ className }) => (
+  <JavaBadge className={className} bg="#2E9D5C" ring="#4ADE80">
+    <path d="M6.4 4.8h3.2M8 4.8v6.4M6.4 11.2h3.2" stroke="#FFF" strokeWidth="1.5" strokeLinecap="round" />
+  </JavaBadge>
+);
+
+export const JavaEnumIcon: React.FC<IconProps> = ({ className }) => (
+  <JavaBadge className={className} bg="#D97706" ring="#FBBF24">
+    <path d="M10.1 4.9H6.2v6.2h3.9M6.2 8h3.1" stroke="#FFF" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </JavaBadge>
+);
+
+export const JavaRecordIcon: React.FC<IconProps> = ({ className }) => (
+  <JavaBadge className={className} bg="#8B5CF6" ring="#A78BFA">
+    <path d="M5.9 11.3V4.8h2.6a1.7 1.7 0 0 1 0 3.4H5.9m2.3 0 2.1 3.1" stroke="#FFF" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+  </JavaBadge>
+);
+
+export const JavaAnnotationIcon: React.FC<IconProps> = ({ className }) => (
+  <JavaBadge className={className} bg="#B59F24" ring="#EAB308">
+    <circle cx="8" cy="8" r="1.7" stroke="#FFF" strokeWidth="1.25" />
+    <path d="M9.7 6.8v2.1c0 .7.6 1.1 1.2.9.9-.4 1.3-1.4 1.1-2.5-.3-1.8-1.9-3.1-3.9-3.1a4 4 0 0 0-4 4c0 2.3 1.8 4 4.1 4 1 0 2-.3 2.7-.9" stroke="#FFF" strokeWidth="1.15" strokeLinecap="round" />
+  </JavaBadge>
+);
+
+export const PythonFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <circle cx="8" cy="8" r="7" fill="#2E7D32"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="10" fontWeight="bold" fontFamily="sans-serif">I</text>
+    <path d="M7.9 1.5C4.7 1.5 4.8 2.9 4.8 2.9l0 1.4H8v.5H3.5C2.1 4.8 1.5 5.6 1.5 7.4c0 1.8.8 2 1.5 2h1.1V8c0-1.2 1-2.2 2.2-2.2h3c1 0 1.9-.8 1.9-1.8 0-1.4-.7-2.5-3.3-2.5ZM6.4 2.6a.65.65 0 1 1 0 1.3.65.65 0 0 1 0-1.3Z" fill="#3B82C4" />
+    <path d="M8.1 14.5c3.2 0 3.1-1.4 3.1-1.4v-1.4H8v-.5h4.5c1.4 0 2-.8 2-2.6 0-1.8-.8-2-1.5-2h-1.1V8c0 1.2-1 2.2-2.2 2.2h-3c-1 0-1.9.8-1.9 1.8 0 1.4.7 2.5 3.3 2.5Zm1.5-1.1a.65.65 0 1 1 0-1.3.65.65 0 0 1 0 1.3Z" fill="#FACC15" />
   </svg>
 );
 
-export const JavaEnumIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const TypeScriptIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <circle cx="8" cy="8" r="7" fill="#E65100"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="10" fontWeight="bold" fontFamily="sans-serif">E</text>
+    <rect x="1.2" y="1.2" width="13.6" height="13.6" rx="2.8" fill="#2F74C0" />
+    <path d="M3.4 6.2h4.2M5.5 6.2v5.4" stroke="#FFF" strokeWidth="1.45" strokeLinecap="round" />
+    <path d="M12.4 7.1c-.4-.5-1-.8-1.7-.8-.9 0-1.5.5-1.5 1.2 0 .8.6 1.1 1.6 1.4 1 .3 1.7.6 1.7 1.5 0 .9-.8 1.4-1.8 1.4-.9 0-1.6-.3-2.1-.9" stroke="#FFF" strokeWidth="1.35" strokeLinecap="round" />
   </svg>
 );
 
-export const JavaRecordIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const ReactFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <circle cx="8" cy="8" r="7" fill="#7B1FA2"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="10" fontWeight="bold" fontFamily="sans-serif">R</text>
+    <circle cx="8" cy="8" r="1.45" fill="#58D5F7" />
+    <ellipse cx="8" cy="8" rx="6.4" ry="2.25" stroke="#58D5F7" strokeWidth="1.05" transform="rotate(30 8 8)" />
+    <ellipse cx="8" cy="8" rx="6.4" ry="2.25" stroke="#58D5F7" strokeWidth="1.05" transform="rotate(90 8 8)" />
+    <ellipse cx="8" cy="8" rx="6.4" ry="2.25" stroke="#58D5F7" strokeWidth="1.05" transform="rotate(150 8 8)" />
   </svg>
 );
 
-export const JavaAnnotationIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const JavaScriptIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <circle cx="8" cy="8" r="7" fill="#BBB529"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="white" fontSize="9" fontWeight="bold" fontFamily="sans-serif">@</text>
+    <rect x="1.2" y="1.2" width="13.6" height="13.6" rx="2.8" fill="#EAB308" />
+    <path d="M6.6 5.9v4.1c0 1-.6 1.6-1.5 1.6-.6 0-1-.2-1.3-.6" stroke="#18191B" strokeWidth="1.45" strokeLinecap="round" />
+    <path d="M12.3 7c-.3-.5-.9-.8-1.5-.8-.8 0-1.4.4-1.4 1.1 0 .7.6 1 1.5 1.3.9.3 1.5.6 1.5 1.4 0 .9-.7 1.4-1.7 1.4-.8 0-1.5-.3-1.9-.8" stroke="#18191B" strokeWidth="1.35" strokeLinecap="round" />
   </svg>
 );
 
-export const PythonFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const RustFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M7.9 1.5C4.7 1.5 4.8 2.9 4.8 2.9L4.8 4.3H8V4.8H3.5C2.1 4.8 1.5 5.6 1.5 7.4C1.5 9.2 2.3 9.4 3 9.4H4.1V8C4.1 6.8 5.1 5.8 6.3 5.8H9.3C10.3 5.8 11.2 5 11.2 4C11.2 2.6 10.5 1.5 7.9 1.5ZM6.4 2.6C6.7 2.6 7 2.9 7 3.2C7 3.6 6.7 3.9 6.4 3.9C6 3.9 5.8 3.6 5.8 3.2C5.8 2.9 6.1 2.6 6.4 2.6Z" fill="#387EB8"/>
-    <path d="M8.1 14.5C11.3 14.5 11.2 13.1 11.2 13.1L11.2 11.7H8V11.2H12.5C13.9 11.2 14.5 10.4 14.5 8.6C14.5 6.8 13.7 6.6 13 6.6H11.9V8C11.9 9.2 10.9 10.2 9.7 10.2H6.7C5.7 10.2 4.8 11 4.8 12C4.8 13.4 5.5 14.5 8.1 14.5ZM9.6 13.4C9.3 13.4 9 13.1 9 12.8C9 12.4 9.3 12.1 9.6 12.1C10 12.1 10.2 12.4 10.2 12.8C10.2 13.1 9.9 13.4 9.6 13.4Z" fill="#FFE052"/>
+    <circle cx="8" cy="8" r="5.3" stroke="#E06C44" strokeWidth="1.7" />
+    <path d="M8 1.3v1.5M8 13.2v1.5M1.3 8h1.5M13.2 8h1.5M3.2 3.2l1.1 1.1M11.7 11.7l1.1 1.1M3.2 12.8l1.1-1.1M11.7 4.3l1.1-1.1" stroke="#E06C44" strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="8" cy="8" r="3.9" fill="#23252A" />
+    <path d="M6.4 10.6V5.5h2c.9 0 1.4.5 1.4 1.3 0 .8-.5 1.3-1.4 1.3H6.4m1.8 0 1.7 2.5" stroke="#F4D0B5" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-export const TypeScriptIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const RubyFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="3" fill="#3178C6"/>
-    <path d="M3.2 4.4h5.4v1.3H6.7v6H5.2v-6H3.2V4.4z" fill="#FFFFFF"/>
-    <path d="M12.6 5.8c-.4-.3-1-.5-1.6-.5-.7 0-1.1.3-1.1.7 0 .5.5.8 1.3 1 1.3.4 2 1 2 2.1 0 1.3-1 2.2-2.6 2.2-.9 0-1.6-.3-2.1-.6l.4-1.2c.5.3 1.1.5 1.7.5.7 0 1.2-.4 1.2-.8 0-.5-.4-.8-1.3-1.1-1.2-.4-1.9-.8-1.9-1.9 0-1.2.9-2 2.4-2 .8 0 1.5.2 1.9.4l-.3 1.2z" fill="#FFFFFF"/>
+    <polygon points="4.2,2.5 11.8,2.5 14.6,6.2 8,14.2 1.4,6.2" fill="#E11D48" />
+    <polygon points="4.2,2.5 8,6.2 1.4,6.2" fill="#FB7185" opacity="0.85" />
+    <polygon points="11.8,2.5 8,6.2 14.6,6.2" fill="#BE123C" />
+    <polygon points="4.2,2.5 11.8,2.5 8,6.2" fill="#FDA4AF" opacity="0.85" />
+    <polygon points="1.4,6.2 8,6.2 8,14.2" fill="#9F1239" />
+    <polygon points="14.6,6.2 8,6.2 8,14.2" fill="#881337" />
   </svg>
 );
 
-export const ReactFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const GoFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <circle cx="8" cy="8" r="1.6" fill="#61DAFB"/>
-    <ellipse cx="8" cy="8" rx="6.5" ry="2.3" stroke="#61DAFB" strokeWidth="1" transform="rotate(30 8 8)"/>
-    <ellipse cx="8" cy="8" rx="6.5" ry="2.3" stroke="#61DAFB" strokeWidth="1" transform="rotate(90 8 8)"/>
-    <ellipse cx="8" cy="8" rx="6.5" ry="2.3" stroke="#61DAFB" strokeWidth="1" transform="rotate(150 8 8)"/>
+    <rect x="1" y="2.8" width="14" height="10.4" rx="2.8" fill="#00ADD8" />
+    <path d="M6.9 6.3A2.1 2.1 0 0 0 5.3 5.6C4 5.6 3.1 6.6 3.1 8s.9 2.4 2.2 2.4c1.1 0 1.8-.6 1.9-1.7H5.5" stroke="#FFF" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+    <ellipse cx="10.9" cy="8" rx="1.9" ry="2.35" stroke="#FFF" strokeWidth="1.35" />
   </svg>
 );
 
-export const JavaScriptIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const CSharpIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2" fill="#F7DF1E"/>
-    <text x="8" y="11.5" textAnchor="middle" fill="#000" fontSize="9" fontWeight="bold" fontFamily="sans-serif">JS</text>
+    <path d="M8 1.3 13.8 4.6v6.8L8 14.7 2.2 11.4V4.6L8 1.3Z" fill="#7C3AED" />
+    <path d="M8.1 5.7a2.4 2.4 0 0 0-1.9-.9C4.7 4.8 3.7 6 3.7 8s1 3.2 2.5 3.2c.8 0 1.5-.3 1.9-.9" stroke="#FFF" strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M10.4 6.2v3.6M12.2 6.2v3.6M9.6 7.3h3.4M9.6 8.8h3.4" stroke="#DDD6FE" strokeWidth="1.05" strokeLinecap="round" />
   </svg>
 );
 
-export const RustFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const CIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <circle cx="8" cy="8" r="6.2" fill="#DEA584" stroke="#CE412B" strokeWidth="1.2" />
-    <circle cx="8" cy="8" r="4.2" fill="#201C1A" />
-    <path d="M8 1.4v1.2M8 13.4v1.2M1.4 8h1.2M13.4 8h1.2M3.3 3.3l.9.9M11.8 11.8l.9.9M3.3 12.7l.9-.9M11.8 4.2l.9-.9" stroke="#CE412B" strokeWidth="1.3" strokeLinecap="round" />
-    <text x="8" y="10.8" textAnchor="middle" fill="#FFFFFF" fontSize="7.5" fontWeight="bold" fontFamily="sans-serif">R</text>
+    <path d="M8 1.3 13.8 4.6v6.8L8 14.7 2.2 11.4V4.6L8 1.3Z" fill="#0284C7" />
+    <path d="M10.7 5.7A3 3 0 0 0 8.3 4.6C6.4 4.6 5 6 5 8s1.4 3.4 3.3 3.4c1 0 1.8-.4 2.4-1.1" stroke="#FFF" strokeWidth="1.55" strokeLinecap="round" />
   </svg>
 );
 
-export const RubyFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const CHeaderIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <polygon points="4,2.5 12,2.5 15,6.5 8,14.5 1,6.5" fill="#E0115F" />
-    <polygon points="4,2.5 8,6.5 1,6.5" fill="#FF4D6D" opacity="0.65" />
-    <polygon points="12,2.5 8,6.5 15,6.5" fill="#C9184A" />
-    <polygon points="4,2.5 12,2.5 8,6.5" fill="#FF758F" />
-    <polygon points="1,6.5 8,6.5 8,14.5" fill="#A4133C" />
-    <polygon points="15,6.5 8,6.5 8,14.5" fill="#590D22" />
+    <path d="M8 1.3 13.8 4.6v6.8L8 14.7 2.2 11.4V4.6L8 1.3Z" fill="#B45309" />
+    <path d="M5.7 5v6M10.3 5v6M5.7 8h4.6" stroke="#FFF" strokeWidth="1.55" strokeLinecap="round" />
   </svg>
 );
 
-export const GoFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const CppIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect x="0.5" y="2" width="15" height="12" rx="2.5" fill="#00ADD8"/>
-    <text x="8" y="11" textAnchor="middle" fill="white" fontSize="8.5" fontWeight="bold" fontFamily="sans-serif">GO</text>
+    <path d="M8 1.3 13.8 4.6v6.8L8 14.7 2.2 11.4V4.6L8 1.3Z" fill="#1D4ED8" />
+    <path d="M7.3 5.7a2.4 2.4 0 0 0-1.9-.9C3.9 4.8 2.9 6 2.9 8s1 3.2 2.5 3.2c.8 0 1.5-.3 1.9-.9" stroke="#FFF" strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M9.6 6.8v2.4M8.4 8h2.4M12.4 6.8v2.4M11.2 8h2.4" stroke="#93C5FD" strokeWidth="1.15" strokeLinecap="round" />
   </svg>
 );
 
-export const CSharpIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const CppHeaderIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <polygon points="8,1.2 14.5,4.8 14.5,12.2 8,15.5 1.5,12.2 1.5,4.8" fill="#68217A"/>
-    <text x="8" y="11.2" textAnchor="middle" fill="white" fontSize="7.5" fontWeight="bold" fontFamily="sans-serif">C#</text>
+    <path d="M8 1.3 13.8 4.6v6.8L8 14.7 2.2 11.4V4.6L8 1.3Z" fill="#6D28D9" />
+    <path d="M4.2 5.2v5.6M7.6 5.2v5.6M4.2 8h3.4" stroke="#FFF" strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M10.2 6.8v2.4M9 8h2.4M12.7 6.8v2.4M11.5 8h2.4" stroke="#FDE047" strokeWidth="1.15" strokeLinecap="round" />
   </svg>
 );
 
-export const CIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const KotlinIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M8 1.2l5.8 3.3v7l-5.8 3.3-5.8-3.3v-7L8 1.2z" fill="#00599C" stroke="#004482" strokeWidth="0.6"/>
-    <path d="M8 2.2l4.8 2.8v5.9L8 13.8l-4.8-2.8V5L8 2.2z" fill="#035388"/>
-    <path d="M10.8 5.8c-.6-.6-1.5-1-2.6-1-2 0-3.4 1.4-3.4 3.4s1.4 3.4 3.4 3.4c1.1 0 2-.4 2.6-1l-1-1c-.4.4-.9.6-1.6.6-1.2 0-2-1-2-2s.8-2 2-2c.7 0 1.2.2 1.6.6l1-1z" fill="#FFFFFF"/>
-    <circle cx="12" cy="4.2" r="1.1" fill="#00D2FF"/>
+    <polygon points="2,2 14,2 8,8 14,14 2,14" fill="#7F52FF" />
+    <polygon points="2,2 8.4,2 2,8.6" fill="#F97316" />
+    <polygon points="8.4,2 14,2 2,14 2,8.6" fill="#C026D3" />
   </svg>
 );
 
-export const CHeaderIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const SwiftIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M8 1.2l5.8 3.3v7l-5.8 3.3-5.8-3.3v-7L8 1.2z" fill="#935700" stroke="#7A4500" strokeWidth="0.6"/>
-    <path d="M8 2.2l4.8 2.8v5.9L8 13.8l-4.8-2.8V5L8 2.2z" fill="#B26B00"/>
-    <path d="M5.5 4.8h1.6v2.5h2V4.8h1.6v6.4h-1.6V8.6h-2v2.6H5.5V4.8z" fill="#FFFFFF"/>
-    <circle cx="12" cy="4.2" r="1.1" fill="#FFD54F"/>
+    <rect x="1.2" y="1.2" width="13.6" height="13.6" rx="3" fill="#F05138" />
+    <path d="M12.2 3.8c-.7 1.9-2.2 3.6-4.1 4.5 1.4.2 2.9-.2 3.7-1.1-1.3 2.3-3.7 3.7-6.3 4.1 1.8-.7 3.2-2 3.7-3.5-1.9 1.4-4.2 1.4-5.7.3 3.2.4 6-1.4 6.9-4.3z" fill="#FFF" />
   </svg>
 );
 
-export const CppIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const PhpIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect x="1" y="1.5" width="14" height="13" rx="3" fill="#004482" stroke="#00599C" strokeWidth="0.8"/>
-    <path d="M7 5.2c-.5-.4-1.2-.6-2-.6-1.7 0-2.8 1.2-2.8 3s1.1 3 2.8 3c.8 0 1.5-.2 2-.6l-.7-.9c-.4.3-.8.4-1.3.4-1 0-1.6-.7-1.6-1.9 0-1.1.6-1.9 1.6-1.9.5 0 .9.1 1.3.4l.7-.9z" fill="#FFFFFF"/>
-    <path d="M9.2 6.5h1v1.3h1.3v1H10.2v1.3h-1V8.8H7.9v-1h1.3V6.5z" fill="#00D2FF"/>
-    <path d="M12.6 6.5h1v1.3h1.3v1h-1.3v1.3h-1V8.8h-1.3v-1h1.3V6.5z" fill="#00D2FF"/>
+    <ellipse cx="8" cy="8" rx="6.8" ry="4.6" fill="#6366F1" />
+    <path d="M5.6 6.1 3.7 8l1.9 1.9M10.4 6.1 12.3 8l-1.9 1.9M8.7 5.7 7.3 10.3" stroke="#FFF" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-export const CppHeaderIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const VueIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect x="1" y="1.5" width="14" height="13" rx="3" fill="#5E35B1" stroke="#7E57C2" strokeWidth="0.8"/>
-    <path d="M3.8 4.8h1.4v2.3h1.8V4.8h1.4v6.4H7V8.4H5.2v2.8H3.8V4.8z" fill="#FFFFFF"/>
-    <path d="M10.2 5.6h.8v1.1h1.1v.8h-1.1v1.1h-.8V7.5H9.1v-.8h1.1V5.6z" fill="#FFD54F"/>
-    <path d="M12.8 7.4h.8v1.1h1.1v.8h-1.1v1.1h-.8V9.3h-1.1v-.8h1.1V7.4z" fill="#FFD54F"/>
+    <polygon points="1.4,2.4 8,13.8 14.6,2.4 11.7,2.4 8,8.8 4.3,2.4" fill="#41B883" />
+    <polygon points="4.3,2.4 8,8.8 11.7,2.4 9.5,2.4 8,5 6.5,2.4" fill="#35495E" />
   </svg>
 );
 
-export const KotlinIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const SvelteIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <polygon points="1,1 15,1 8,8 1,1" fill="#7F52FF"/>
-    <polygon points="1,15 15,1 8,8 1,15" fill="#C711E1"/>
-    <polygon points="1,1 8,8 1,15" fill="#E4485D"/>
+    <rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#FF3E00" />
+    <path d="M10.8 5.2c-.5-.8-1.6-1.2-2.7-.9-1.3.4-1.9 1.8-1.1 2.8l1.4 1.8c.7.9.2 2-.9 2.2-1.1.3-2.1-.3-2.4-1.3" stroke="#FFF" strokeWidth="1.45" strokeLinecap="round" />
   </svg>
 );
 
-export const SwiftIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const CssIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="3" fill="#FA7343"/>
-    <path d="M12.5 3.5c-.8 2-2.5 3.8-4.5 4.8 1.5.2 3.2-.2 4-1.2-1.5 2.5-4 4-6.8 4.4 2-.8 3.5-2.2 4-3.8-2 1.5-4.5 1.5-6.2.3 3.5.5 6.5-1.5 7.5-4.5z" fill="white"/>
+    <path d="M2.6 1.8h10.8l-1 11L8 14.3l-4.4-1.5-1-11Z" fill="#2563EB" />
+    <path d="M8 2.8v10.4l3.5-1.1.8-9.3H8Z" fill="#38BDF8" opacity="0.5" />
+    <path d="M6.4 5.3v5.4M9.6 5.3v5.4M5 6.9h6M5 9.1h6" stroke="#FFF" strokeWidth="1.15" strokeLinecap="round" />
   </svg>
 );
 
-export const PhpIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const ScssIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <ellipse cx="8" cy="8" rx="7.5" ry="5.5" fill="#777BB4"/>
-    <text x="8" y="10.5" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">php</text>
+    <rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#DB2777" opacity="0.22" stroke="#F472B6" strokeWidth="1.1" />
+    <path d="M10.4 5.7c-.4-.6-1.2-.9-2.1-.9-1.2 0-2 .6-2 1.4 0 .9.8 1.2 2 1.5 1.3.3 2.1.7 2.1 1.7 0 1-.9 1.7-2.3 1.7-1 0-1.9-.3-2.4-1" stroke="#F472B6" strokeWidth="1.45" strokeLinecap="round" />
   </svg>
 );
 
-export const VueIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const NpmIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <polygon points="1,2 8,14 15,2 11.5,2 8,8 4.5,2" fill="#42B883"/>
-    <polygon points="4.5,2 8,8 11.5,2 8.5,2 8,3 7.5,2" fill="#35495E"/>
+    <rect x="1.5" y="2.2" width="13" height="11.6" rx="2.4" fill="#DC2626" />
+    <path d="M4.2 10.8V5.2h3.6v5.6M7.8 5.2h4v5.6h-1.8V6.9" stroke="#FFF" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-export const SvelteIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const LockFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2.5" fill="#FF3E00"/>
-    <path d="M11.5 5.5c-.5-1-1.8-1.5-3-1.2-1.5.4-2.2 2-1.3 3.2l1.6 2c.8 1 .2 2.2-1 2.5-1.2.3-2.3-.3-2.6-1.5" stroke="white" strokeWidth="1.5" strokeLinecap="round" fill="none"/>
+    <path d="M5.2 7V5.2a2.8 2.8 0 0 1 5.6 0V7" stroke="#9CA3AF" strokeWidth="1.4" strokeLinecap="round" />
+    <rect x="3.2" y="7" width="9.6" height="6.8" rx="1.6" fill="#4B5563" stroke="#9CA3AF" strokeWidth="1" />
+    <circle cx="8" cy="10.2" r="1" fill="#FCD34D" />
   </svg>
 );
 
-export const CssIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const EslintIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M2.5 1.5L3.6 13.8L8 15L12.4 13.8L13.5 1.5H2.5Z" fill="#1572B6" />
-    <path d="M8 2.6V13.9L11.5 12.9L12.4 2.6H8Z" fill="#33A9DC" />
-    <text x="8" y="10.5" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">CSS</text>
+    <polygon points="8,1.5 13.8,4.8 13.8,11.2 8,14.5 2.2,11.2 2.2,4.8" fill="#4F46E5" />
+    <polygon points="8,4.5 11.1,6.3 11.1,9.7 8,11.5 4.9,9.7 4.9,6.3" fill="#A5B4FC" />
   </svg>
 );
 
-export const ScssIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const ViteIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2.5" fill="#CF649A"/>
-    <text x="8" y="11" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">Sass</text>
+    <polygon points="1.8,2.8 8,14.5 14.2,2.8 8,6" fill="#38BDF8" />
+    <path d="M8.8 1.5 5.4 7.7h2.7L7.3 13l5-6H9.5l1.3-5.5H8.8Z" fill="#FACC15" />
   </svg>
 );
 
-export const NpmIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const PlaywrightIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect x="1" y="3.5" width="14" height="9" rx="1.5" fill="#CB3837" />
-    <text x="8" y="10" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">npm</text>
+    <path d="M2 3.5c2-.8 4.2-.8 6 0v4.8c0 2.3-1.4 4.1-3 4.6-1.6-.5-3-2.3-3-4.6V3.5Z" fill="#22C55E" />
+    <path d="M8.2 4.5c2-.7 4-.7 5.8 0v4.4c0 2.1-1.3 3.7-2.9 4.2-1.6-.5-2.9-2.1-2.9-4.2V4.5Z" fill="#EF4444" opacity="0.9" />
   </svg>
 );
 
-export const EslintIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const TsConfigIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <polygon points="8,1.5 14,5 14,11 8,14.5 2,11 2,5" fill="#4B32C3" />
-    <circle cx="8" cy="8" r="2.4" fill="#8080F2" />
+    <path d="M5.5 3.3c-.9 0-1.3.4-1.3 1.3v2c0 .7-.4 1.1-1 1.4.6.3 1 .7 1 1.4v2c0 .9.4 1.3 1.3 1.3" stroke="#60A5FA" strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M10.5 3.3c.9 0 1.3.4 1.3 1.3v2c0 .7.4 1.1 1 1.4-.6.3-1 .7-1 1.4v2c0 .9-.4 1.3-1.3 1.3" stroke="#60A5FA" strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="8" cy="8" r="1.4" fill="#93C5FD" />
   </svg>
 );
 
-export const ViteIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const SqlIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <polygon points="1.5,2.5 8,15 8.5,8 14.5,2.5 8,7" fill="#41D1FF" />
-    <polygon points="8.5,1 4.5,8 8,8 7,14 13.5,6.5 9.5,6.5" fill="#FFD025" />
+    <ellipse cx="8" cy="3.8" rx="5.2" ry="1.8" fill="#F59E0B" />
+    <path d="M2.8 3.8v4.1c0 1 2.3 1.8 5.2 1.8s5.2-.8 5.2-1.8V3.8" stroke="#F59E0B" strokeWidth="1.25" />
+    <path d="M2.8 7.9v4.2c0 1 2.3 1.8 5.2 1.8s5.2-.8 5.2-1.8V7.9" stroke="#FBBF24" strokeWidth="1.25" />
   </svg>
 );
 
-export const PlaywrightIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const ShellIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2.5" fill="#2EAD33"/>
-    <circle cx="6" cy="7.5" r="3" fill="#E24A4A"/>
-    <circle cx="10" cy="7.5" r="3" fill="#2EAD33"/>
-    <text x="8" y="13.5" textAnchor="middle" fill="white" fontSize="5" fontWeight="bold" fontFamily="sans-serif">PW</text>
+    <rect x="1.5" y="2" width="13" height="12" rx="2.4" fill="#272A30" stroke="#525866" strokeWidth="1" />
+    <path d="M4.2 5.7 6.8 8 4.2 10.3M8.2 10.4h3.5" stroke="#4ADE80" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-export const TsConfigIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const YamlIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <text x="5.5" y="11.5" textAnchor="middle" fill="#FBC02D" fontSize="10" fontWeight="bold" fontFamily="monospace">{"{}"}</text>
-    <rect x="9.5" y="8" width="5.5" height="5.5" rx="1" fill="#3178C6" />
-    <text x="12.2" y="12.5" textAnchor="middle" fill="white" fontSize="4.5" fontWeight="bold" fontFamily="sans-serif">TS</text>
+    <rect x="2" y="2" width="12" height="12" rx="2.4" fill="#DC2626" opacity="0.16" stroke="#EF4444" strokeWidth="1" />
+    <path d="M4.5 5.2h2.2M8.2 5.2h3.3M5.8 8h2M9.2 8h2.3M5.8 10.8h4.2" stroke="#F87171" strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
-export const SqlIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const TomlIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <ellipse cx="8" cy="3.5" rx="5.5" ry="2" fill="#E38C00"/>
-    <path d="M2.5 3.5v4.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.5" fill="none" stroke="#E38C00" strokeWidth="1.2"/>
-    <path d="M2.5 8v4.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V8" fill="none" stroke="#E38C00" strokeWidth="1.2"/>
+    <path d="M4.6 3.2H2.8v9.6h1.8M11.4 3.2h1.8v9.6h-1.8" stroke="#9CA3AF" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M5.5 5.6h5M8 5.6v5.5" stroke="#FB923C" strokeWidth="1.5" strokeLinecap="round" />
   </svg>
 );
 
-export const ShellIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const XmlFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2.5" fill="#2A303C"/>
-    <path d="M4 5.5L7 8L4 10.5M8.5 10.5H12" stroke="#4EAA25" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+    <path d="M5.2 5 2.4 8l2.8 3M10.8 5l2.8 3-2.8 3M9.1 4.2 6.9 11.8" stroke="#FB923C" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-export const YamlIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const MavenIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2.5" fill="#CB171E"/>
-    <text x="8" y="11" textAnchor="middle" fill="white" fontSize="6.5" fontWeight="bold" fontFamily="sans-serif">YML</text>
+    <path d="M2.5 12V4.5l3.2 4.2 2.3-4.2 2.3 4.2 3.2-4.2V12" stroke="#F97316" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-export const MavenIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const DockerIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <text x="8" y="12" textAnchor="middle" fill="#4B8BF4" fontSize="13" fontWeight="bold" fontStyle="italic" fontFamily="serif">m</text>
+    <path d="M14.5 7.7c-.3 0-.8.1-1.1.3-.4-.9-1.2-1.6-2.2-1.6h-.4c-.4-.6-1-.9-1.8-.9h-.2v1.9H2v.4c0 3.1 2.2 5.4 5.7 5.4 3.8 0 6.8-2.4 6.8-5.5Z" fill="#2496ED" />
+    <rect x="4" y="4.8" width="1.7" height="1.5" rx="0.25" fill="#60A5FA" />
+    <rect x="6.2" y="4.8" width="1.7" height="1.5" rx="0.25" fill="#60A5FA" />
+    <rect x="8.4" y="4.8" width="1.7" height="1.5" rx="0.25" fill="#60A5FA" />
+    <rect x="6.2" y="2.9" width="1.7" height="1.5" rx="0.25" fill="#93C5FD" />
   </svg>
 );
 
-export const DockerIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const GitIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M14.5 7.5C14.3 7.5 13.9 7.6 13.6 7.8C13.2 6.8 12.3 6 11.2 6C11 6 10.9 6 10.7 6.1C10.3 5.4 9.6 5 8.7 5H8.6C8.2 4.4 7.6 4 6.9 4H5.8V6.5H4.2V7.8H1.5C1.5 11 3.8 13.5 7.5 13.5C11.5 13.5 14.5 10.8 14.5 7.5Z" fill="#2496ED"/>
-    <rect x="3" y="6.5" width="1.2" height="1.2" fill="white"/>
-    <rect x="4.6" y="6.5" width="1.2" height="1.2" fill="white"/>
-    <rect x="6.2" y="6.5" width="1.2" height="1.2" fill="white"/>
+    <path d="M14.7 6.9 9.1 1.3a1 1 0 0 0-1.4 0L6.3 2.7l1.8 1.8a1.2 1.2 0 0 1 1.6 1.6l1.7 1.7a1.2 1.2 0 1 1-.8.8L9 7.1V11a1.2 1.2 0 1 1-1-.1V7a1.2 1.2 0 0 1-.6-1.6L5.7 3.6 1.3 8a1 1 0 0 0 0 1.4l5.6 5.6a1 1 0 0 0 1.4 0l6.4-6.4a1 1 0 0 0 0-1.7Z" fill="#F05032" />
   </svg>
 );
 
-export const GitIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const MarkdownIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M14.7 6.9L9.1 1.3C8.7 0.9 8.1 0.9 7.7 1.3L6.3 2.7L8.1 4.5C8.6 4.3 9.1 4.5 9.4 4.8C9.8 5.2 9.9 5.7 9.8 6.2L11.5 7.9C12 7.8 12.5 7.9 12.9 8.3C13.4 8.8 13.4 9.6 12.9 10.1C12.4 10.6 11.6 10.6 11.1 10.1C10.8 9.8 10.6 9.3 10.7 8.9L9.2 7.4V11.2C9.5 11.4 9.7 11.8 9.7 12.2C9.7 12.9 9.1 13.5 8.4 13.5C7.7 13.5 7.1 12.9 7.1 12.2C7.1 11.7 7.4 11.3 7.8 11.1V7.2C7.4 7 7.1 6.6 7.1 6.1C7.1 5.7 7.3 5.3 7.6 5L5.8 3.2L1.3 7.7C0.9 8.1 0.9 8.7 1.3 9.1L6.9 14.7C7.3 15.1 7.9 15.1 8.3 14.7L14.7 8.3C15.1 7.9 15.1 7.3 14.7 6.9Z" fill="#F05032"/>
+    <rect x="1.2" y="2.6" width="13.6" height="10.8" rx="2" stroke="#60A5FA" strokeWidth="1.2" />
+    <path d="M3.6 10.5V5.5l2 2.4 2-2.4v5M10.9 5.5v4.8m0 0L9.4 8.8m1.5 1.5 1.5-1.5" stroke="#60A5FA" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-export const MarkdownIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const JsonIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect x="1" y="2.5" width="14" height="11" rx="1.5" stroke="#4B8BF4" strokeWidth="1.2"/>
-    <path d="M3.5 10.5V5.5L5.5 8L7.5 5.5V10.5M10.5 8V10.5M10.5 10.5L9 9M10.5 10.5L12 9" stroke="#4B8BF4" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/>
+    <path d="M5.7 3.2c-.9 0-1.3.4-1.3 1.3v2c0 .8-.4 1.2-1.1 1.5.7.3 1.1.7 1.1 1.5v2c0 .9.4 1.3 1.3 1.3" stroke="#FBBF24" strokeWidth="1.45" strokeLinecap="round" />
+    <path d="M10.3 3.2c.9 0 1.3.4 1.3 1.3v2c0 .8.4 1.2 1.1 1.5-.7.3-1.1.7-1.1 1.5v2c0 .9-.4 1.3-1.3 1.3" stroke="#FBBF24" strokeWidth="1.45" strokeLinecap="round" />
   </svg>
 );
 
-export const JsonIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const EnvIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <text x="8" y="11.5" textAnchor="middle" fill="#E5A638" fontSize="11" fontWeight="bold" fontFamily="monospace">{"{}"}</text>
+    <rect x="1.8" y="2" width="12.4" height="12" rx="2.4" fill="#374151" stroke="#6B7280" strokeWidth="0.9" />
+    <path d="M4.8 6.4h6.4M4.8 9.6h6.4" stroke="#FACC15" strokeWidth="1.45" strokeLinecap="round" />
   </svg>
 );
 
-export const EnvIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const PdfFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <rect x="2" y="2" width="12" height="12" rx="2" fill="#4E5157"/>
-    <text x="8" y="11" textAnchor="middle" fill="#FFE052" fontSize="9" fontWeight="bold" fontFamily="monospace">=</text>
+    <path d="M3.2 2c0-.55.45-1 1-1h5.6L13 4.2V14c0 .55-.45 1-1 1H4.2c-.55 0-1-.45-1-1V2Z" fill="#B91C1C" />
+    <path d="M9.8 1v3.2H13" fill="#FCA5A5" opacity="0.85" />
+    <path d="M5.5 11.4c1.3-.3 3.7-2.2 2.9-4-.4-.9-1.3-.3-1.1.8.3 1.5 2.5 3.1 4 2.7.7-.2.5-1.2-.5-1.2-1.5 0-4.4 1.1-5.3 1.7Z" stroke="#FFF" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-/** Authentic text document icon with horizontal text lines. */
-export const TextFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const ImageFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M3 2C3 1.45 3.45 1 4 1H10L14 5V14C14 14.55 13.55 15 13 15H4C3.45 15 3 14.55 3 14V2Z" fill="#50545A" />
-    <path d="M10 1V5H14" fill="#757980" />
-    <rect x="5" y="7" width="6" height="1.2" rx="0.6" fill="#C4C6CB" />
-    <rect x="5" y="9.5" width="6" height="1.2" rx="0.6" fill="#C4C6CB" />
-    <rect x="5" y="12" width="3.8" height="1.2" rx="0.6" fill="#C4C6CB" />
+    <rect x="1.6" y="2.4" width="12.8" height="11.2" rx="2.2" fill="#0F766E" stroke="#2DD4BF" strokeWidth="1" />
+    <circle cx="5.4" cy="5.7" r="1.15" fill="#CCFBF1" />
+    <path d="M3.1 11.6 6.2 8.2l2.1 2 2-2.6 2.6 4H3.1Z" fill="#5EEAD4" />
   </svg>
 );
 
-/** Authentic properties / configuration file icon with settings sliders. */
-export const PropertiesFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const SvgFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M3 2C3 1.45 3.45 1 4 1H10L14 5V14C14 14.55 13.55 15 13 15H4C3.45 15 3 14.55 3 14V2Z" fill="#3D5A80" />
-    <path d="M10 1V5H14" fill="#5F82B0" />
-    <line x1="5" y1="7" x2="11.5" y2="7" stroke="#BACCDD" strokeWidth="1.2" strokeLinecap="round" />
-    <circle cx="7" cy="7" r="1.3" fill="#FFE052" />
-    <line x1="5" y1="9.8" x2="11.5" y2="9.8" stroke="#BACCDD" strokeWidth="1.2" strokeLinecap="round" />
-    <circle cx="9.8" cy="9.8" r="1.3" fill="#FFE052" />
-    <line x1="5" y1="12.6" x2="11.5" y2="12.6" stroke="#BACCDD" strokeWidth="1.2" strokeLinecap="round" />
-    <circle cx="6.5" cy="12.6" r="1.3" fill="#FFE052" />
+    <rect x="1.8" y="2" width="12.4" height="12" rx="2.2" fill="#451A03" stroke="#F59E0B" strokeWidth="1" />
+    <path d="M4.2 11.4C5.4 6 10.6 10 11.8 4.6" stroke="#FBBF24" strokeWidth="1.25" strokeLinecap="round" />
+    <rect x="3.2" y="10.4" width="2" height="2" rx="0.4" fill="#FDE68A" />
+    <rect x="10.8" y="3.6" width="2" height="2" rx="0.4" fill="#FDE68A" />
   </svg>
 );
 
-/** Authentic HTML5 shield icon with crisp angle brackets symbol. */
-export const HtmlFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const ArchiveFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M2.5 1.5L3.6 13.8L8 15L12.4 13.8L13.5 1.5H2.5Z" fill="#E44D26" />
-    <path d="M8 2.6V13.9L11.5 12.9L12.4 2.6H8Z" fill="#F16529" />
-    <path d="M5.8 5.5L4.2 7.8L5.8 10.1M10.2 5.5L11.8 7.8L10.2 10.1M8.8 5L7.2 10.5" stroke="white" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+    <rect x="2.2" y="2" width="11.6" height="12" rx="2" fill="#52525B" stroke="#A1A1AA" strokeWidth="0.9" />
+    <path d="M8 2.5v7.5" stroke="#FDE047" strokeWidth="1.4" strokeDasharray="1.4 1.3" />
+    <rect x="6.5" y="10.2" width="3" height="2.2" rx="0.6" fill="#FBBF24" />
   </svg>
 );
 
-const FolderShape: React.FC<{ className?: string; fill: string; open?: boolean; mark?: React.ReactNode }> = ({ className = 'w-4 h-4', fill, open, mark }) => (
+export const MediaFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="1.6" y="2.4" width="12.8" height="11.2" rx="2.2" fill="#4C1D95" stroke="#A78BFA" strokeWidth="1" />
+    <polygon points="6.5,5.3 11.2,8 6.5,10.7" fill="#EDE9FE" />
+  </svg>
+);
+
+export const FontFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M3.2 12 6 4h1.1l2.8 8M4.2 9.4h4.7M11.6 12V7.2c0-.9.6-1.4 1.5-1.4h.5M11.6 9.5h2" stroke="#E879F9" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/** Crisp text document icon with horizontal text lines. */
+export const TextFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M3 2c0-.55.45-1 1-1h5.8L13.5 4.7V14c0 .55-.45 1-1 1H4c-.55 0-1-.45-1-1V2Z" fill="#4E535C" />
+    <path d="M9.8 1v3.7h3.7" fill="#7C828D" />
+    <rect x="5" y="7" width="6" height="1.15" rx="0.55" fill="#D1D5DB" />
+    <rect x="5" y="9.5" width="6" height="1.15" rx="0.55" fill="#D1D5DB" />
+    <rect x="5" y="12" width="3.8" height="1.15" rx="0.55" fill="#D1D5DB" />
+  </svg>
+);
+
+/** Properties / configuration file icon with settings sliders. */
+export const PropertiesFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M3 2c0-.55.45-1 1-1h5.8L13.5 4.7V14c0 .55-.45 1-1 1H4c-.55 0-1-.45-1-1V2Z" fill="#3B5578" />
+    <path d="M9.8 1v3.7h3.7" fill="#6384B0" />
+    <line x1="5" y1="7" x2="11.4" y2="7" stroke="#CBD5E1" strokeWidth="1.15" strokeLinecap="round" />
+    <circle cx="7" cy="7" r="1.25" fill="#FCD34D" />
+    <line x1="5" y1="9.8" x2="11.4" y2="9.8" stroke="#CBD5E1" strokeWidth="1.15" strokeLinecap="round" />
+    <circle cx="9.6" cy="9.8" r="1.25" fill="#FCD34D" />
+    <line x1="5" y1="12.6" x2="11.4" y2="12.6" stroke="#CBD5E1" strokeWidth="1.15" strokeLinecap="round" />
+    <circle cx="6.5" cy="12.6" r="1.25" fill="#FCD34D" />
+  </svg>
+);
+
+/** HTML5 shield icon with crisp angle brackets. */
+export const HtmlFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M2.5 1.8h11l-1 11L8 14.3l-4.5-1.5-1-11Z" fill="#EA580C" />
+    <path d="M8 2.8v10.4l3.5-1.1.8-9.3H8Z" fill="#F97316" />
+    <path d="M5.8 5.6 4.2 7.8l1.6 2.2M10.2 5.6l1.6 2.2-1.6 2.2M8.7 5.2 7.3 10.4" stroke="#FFF" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+const FolderShape: React.FC<{ className?: string; fill: string; open?: boolean; mark?: React.ReactNode }> = ({
+  className = 'w-4 h-4',
+  fill,
+  open,
+  mark,
+}) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     {open ? (
       <>
-        <path d="M1.5 4a1 1 0 0 1 1-1h3.1l1.2 1.4h6.7a1 1 0 0 1 1 1V6.5H1.5V4Z" fill={fill} opacity=".65" />
+        <path d="M1.5 4a1 1 0 0 1 1-1h3.1l1.2 1.4h6.7a1 1 0 0 1 1 1V6.5H1.5V4Z" fill={fill} opacity=".62" />
         <path d="M1.2 6.5h13.6a.5.5 0 0 1 .5.6l-1.1 5.6a1 1 0 0 1-1 .8H2.8a1 1 0 0 1-1-.8L.7 7.1a.5.5 0 0 1 .5-.6Z" fill={fill} />
       </>
     ) : (
@@ -344,53 +422,81 @@ export const FolderIcon: React.FC<{ open?: boolean; className?: string }> = ({ o
 
 /** Folder inside a Java/Kotlin source root: IntelliJ's "package" folder. */
 export const PackageFolderIcon: React.FC<{ className?: string; open?: boolean }> = ({ className, open }) => (
-  <FolderShape className={className} open={open} fill="#5B8DEF" mark={
-    <>
-      <circle cx="5.6" cy="10.2" r="1" fill="#fff" opacity=".95" />
-      <circle cx="8.2" cy="10.2" r="1" fill="#fff" opacity=".95" />
-      <circle cx="10.8" cy="10.2" r="1" fill="#fff" opacity=".95" />
-    </>
-  } />
+  <FolderShape
+    className={className}
+    open={open}
+    fill="#5B8DEF"
+    mark={
+      <>
+        <circle cx="5.6" cy="10.2" r="1" fill="#fff" opacity=".95" />
+        <circle cx="8.2" cy="10.2" r="1" fill="#fff" opacity=".95" />
+        <circle cx="10.8" cy="10.2" r="1" fill="#fff" opacity=".95" />
+      </>
+    }
+  />
 );
 
 /** src/main/java (blue) and src/test/java (green). */
 export const SourceRootIcon: React.FC<{ className?: string; test?: boolean; open?: boolean }> = ({ className, test, open }) => (
-  <FolderShape className={className} open={open} fill={test ? '#59A869' : '#4E8FEF'} mark={
-    <rect x="9.4" y="8" width="3.6" height="3.6" rx=".7" fill="#fff" opacity=".92" />
-  } />
+  <FolderShape
+    className={className}
+    open={open}
+    fill={test ? '#59A869' : '#4E8FEF'}
+    mark={<rect x="9.4" y="8" width="3.6" height="3.6" rx=".7" fill="#fff" opacity=".92" />}
+  />
 );
 
 /** src/main/resources and src/test/resources (amber/gold). */
 export const ResourceRootIcon: React.FC<{ className?: string; test?: boolean; open?: boolean }> = ({ className, test, open }) => (
-  <FolderShape className={className} open={open} fill={test ? '#C5963E' : '#D69E3D'} mark={
-    <rect x="9.4" y="8" width="3.6" height="3.6" rx=".7" fill="#fff" opacity=".92" />
-  } />
+  <FolderShape
+    className={className}
+    open={open}
+    fill={test ? '#C5963E' : '#D69E3D'}
+    mark={<rect x="9.4" y="8" width="3.6" height="3.6" rx=".7" fill="#fff" opacity=".92" />}
+  />
 );
 
-export const DefaultFileIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const DefaultFileIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M3 2C3 1.4 3.4 1 4 1H10L14 5V14C14 14.6 13.6 15 13 15H4C3.4 15 3 14.6 3 14V2Z" fill="#4E5157"/>
-    <path d="M10 1V5H14" fill="#6F737A"/>
+    <path d="M3.2 2c0-.55.45-1 1-1H10l3.5 3.5V14c0 .55-.45 1-1 1H4.2c-.55 0-1-.45-1-1V2Z" fill="#52565E" />
+    <path d="M10 1v3.5h3.5" fill="#7D828C" />
   </svg>
 );
 
-const BadgeIcon: React.FC<{ text: string; color: string; className?: string }> = ({ text, color, className = 'w-4 h-4' }) => (
-  <svg className={className} viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
-    <rect width="16" height="16" rx="2" fill={color} />
-    <text x="8" y="11.5" textAnchor="middle" fill="#fff" fontSize={text.length > 2 ? 6.5 : 8.5} fontWeight="bold" fontFamily="sans-serif">{text}</text>
+const VectorGlyphBadge: React.FC<{ color: string; stroke?: string; glyph: React.ReactNode; className?: string }> = ({
+  color,
+  stroke,
+  glyph,
+  className = 'w-4 h-4',
+}) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="1.5" y="1.5" width="13" height="13" rx="2.6" fill={color} stroke={stroke} strokeWidth={stroke ? 1 : 0} />
+    {glyph}
   </svg>
 );
 
-const BADGES: Record<string, [string, string]> = {
-  vue: ['V', '#42B883'], svelte: ['SV', '#FF3E00'],
-  css: ['CS', '#1572B6'], scss: ['SC', '#CD6799'], sass: ['SA', '#CD6799'], less: ['LE', '#1D365D'],
-  yml: ['YML', '#CB171E'], yaml: ['YML', '#CB171E'], toml: ['TML', '#9C4221'],
-  sql: ['SQL', '#E38C00'], sh: ['SH', '#4EAA25'], bash: ['SH', '#4EAA25'], zsh: ['SH', '#4EAA25'], ps1: ['PS', '#012456'], bat: ['BAT', '#4E5157'], cmd: ['CMD', '#4E5157'],
-  kt: ['KT', '#7F52FF'], kts: ['KT', '#7F52FF'], php: ['PHP', '#777BB4'], rb: ['RB', '#CC342D'], swift: ['SW', '#F05138'],
-  dart: ['DT', '#0175C2'], lua: ['LU', '#000080'], scala: ['SC', '#DC322F'], gradle: ['GR', '#02303A'],
-  svg: ['SVG', '#FFB13B'], png: ['IMG', '#26A69A'], jpg: ['IMG', '#26A69A'], jpeg: ['IMG', '#26A69A'], gif: ['IMG', '#26A69A'], webp: ['IMG', '#26A69A'], ico: ['IMG', '#26A69A'],
-  lock: ['LCK', '#6F737A'], graphql: ['GQL', '#E10098'], proto: ['PB', '#4285F4'], prisma: ['PR', '#5A67D8'],
-};
+const DartIcon = () => (
+  <VectorGlyphBadge color="#0284C7" glyph={<polygon points="5,4.2 11.5,6.2 9.5,11.5 4.2,8" fill="#BAE6FD" />} />
+);
+const LuaIcon = () => (
+  <VectorGlyphBadge color="#1E3A8A" glyph={<><circle cx="7.4" cy="8.6" r="3.4" fill="#93C5FD" /><circle cx="11.3" cy="4.7" r="1.2" fill="#FFF" /></>} />
+);
+const ScalaIcon = () => (
+  <VectorGlyphBadge color="#DC2626" glyph={<path d="M4.5 5.4 11.5 4v1.7L4.5 7.1V5.4Zm0 3.2 7-1.4v1.7l-7 1.4V8.6Z" fill="#FFF" />} />
+);
+const GradleIcon = () => (
+  <VectorGlyphBadge color="#0F766E" glyph={<path d="M4.5 9.5c0-2.1 1.6-3.7 3.7-3.7 1.3 0 2.3.5 3 1.4l-1.3.9c-.4-.5-1-.8-1.7-.8-1.2 0-2 .9-2 2.2s.8 2.2 2 2.2c.8 0 1.4-.4 1.6-1.1H8.2V9.3h3.2c0 2.2-1.3 3.7-3.2 3.7-2.1 0-3.7-1.5-3.7-3.5Z" fill="#CCFBF1" />} />
+);
+const GraphqlIcon = () => (
+  <VectorGlyphBadge color="#9D174D" glyph={<><polygon points="8,3.6 11.8,5.8 11.8,10.2 8,12.4 4.2,10.2 4.2,5.8" stroke="#F9A8D4" strokeWidth="1.05" /><circle cx="8" cy="3.6" r="1" fill="#FFF" /><circle cx="11.8" cy="10.2" r="1" fill="#FFF" /><circle cx="4.2" cy="10.2" r="1" fill="#FFF" /></>} />
+);
+const PrismaIcon = () => (
+  <VectorGlyphBadge color="#312E81" glyph={<polygon points="8,3.3 12.2,11.6 6.2,12.6 3.8,9.8" stroke="#A5B4FC" strokeWidth="1.25" strokeLinejoin="round" />} />
+);
+const ProtoIcon = () => (
+  <VectorGlyphBadge color="#1E40AF" glyph={<path d="M8 3.6 12 5.9v4.2L8 12.4 4 10.1V5.9L8 3.6Zm0 0v4.4m4-2.1L8 8 4 5.9" stroke="#93C5FD" strokeWidth="1.05" strokeLinejoin="round" />} />
+);
+
 const JAVA_PACKAGE_DIR = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;       // com.acme.app
 
 /** Wraps the built-in icon: an installed VS Code "File Icon Theme" overrides it, otherwise the built-in is used. */
@@ -404,14 +510,13 @@ const ThemedFileIcon = React.memo(function ThemedFileIcon({ name, isDir, open, j
   }
   if (icon?.type === 'glyph') {
     const g = icon.glyph;
-    // outer box fixes the 16px reference, so a theme's "150%" is relative to the icon, not to the surrounding text
     return (
       <span aria-hidden className="w-4 h-4 shrink-0 inline-flex items-center justify-center overflow-hidden leading-none select-none" style={{ fontSize: 16 }}>
         <span style={{ fontFamily: `"${g.fontId}", monospace`, color: g.fontColor, fontSize: g.fontSize, lineHeight: 1 }}>{g.fontCharacter}</span>
       </span>
     );
   }
-  return <>{getBuiltinFileIcon(name, isDir, open, javaKind, fullPath)}</>;   // no theme / unresolved / broken image: built-in JetBrains icon
+  return <>{getBuiltinFileIcon(name, isDir, open, javaKind, fullPath)}</>;
 });
 
 export function getFileIcon(fileName: string, isDir = false, open = false, javaKind?: string, fullPath?: string) {
@@ -437,8 +542,9 @@ function getBuiltinFileIcon(fileName: string, isDir = false, open = false, javaK
 
   const lower = fileName.toLowerCase();
 
-  // 1. Exact & pattern config file matches (matches Screenshot 1)
-  if (lower === 'package.json' || lower === 'package-lock.json') return <NpmIcon />;
+  // 1. Exact & pattern config file matches
+  if (lower === 'package.json') return <NpmIcon />;
+  if (lower === 'package-lock.json' || lower === 'cargo.lock' || lower === 'yarn.lock' || lower === 'pnpm-lock.yaml' || lower.endsWith('.lock')) return <LockFileIcon />;
   if (lower.startsWith('vite.config.')) return <ViteIcon />;
   if (lower.startsWith('eslint.config.') || lower.startsWith('.eslintrc')) return <EslintIcon />;
   if (lower.startsWith('tsconfig') && lower.endsWith('.json')) return <TsConfigIcon />;
@@ -452,6 +558,40 @@ function getBuiltinFileIcon(fileName: string, isDir = false, open = false, javaK
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
 
   switch (ext) {
+    case 'pdf':
+      return <PdfFileIcon />;
+    case 'png':
+    case 'jpg':
+    case 'jpeg':
+    case 'gif':
+    case 'webp':
+    case 'ico':
+    case 'bmp':
+    case 'avif':
+      return <ImageFileIcon />;
+    case 'svg':
+      return <SvgFileIcon />;
+    case 'mp3':
+    case 'wav':
+    case 'ogg':
+    case 'flac':
+    case 'mp4':
+    case 'webm':
+    case 'mov':
+      return <MediaFileIcon />;
+    case 'zip':
+    case 'tar':
+    case 'gz':
+    case '7z':
+    case 'rar':
+    case 'jar':
+    case 'war':
+      return <ArchiveFileIcon />;
+    case 'woff':
+    case 'woff2':
+    case 'ttf':
+    case 'otf':
+      return <FontFileIcon />;
     case 'java':
       switch (javaKind) {
         case 'interface': return <JavaInterfaceIcon />;
@@ -518,14 +658,20 @@ function getBuiltinFileIcon(fileName: string, isDir = false, open = false, javaK
     case 'less':
       return <ScssIcon />;
     case 'xml':
-      return <DefaultFileIcon />;
+    case 'xhtml':
+      return <XmlFileIcon />;
+    case 'toml':
+      return <TomlIcon />;
     case 'md':
     case 'markdown':
+    case 'mdx':
       return <MarkdownIcon />;
     case 'json':
     case 'jsonc':
       return <JsonIcon />;
     case 'sql':
+    case 'sqlite':
+    case 'db':
       return <SqlIcon />;
     case 'sh':
     case 'bash':
@@ -544,6 +690,7 @@ function getBuiltinFileIcon(fileName: string, isDir = false, open = false, javaK
       return <HtmlFileIcon />;
     case 'txt':
     case 'log':
+    case 'csv':
       return <TextFileIcon />;
     case 'properties':
     case 'conf':
@@ -551,8 +698,22 @@ function getBuiltinFileIcon(fileName: string, isDir = false, open = false, javaK
     case 'cfg':
     case 'ini':
       return <PropertiesFileIcon />;
+    case 'dart':
+      return <DartIcon />;
+    case 'lua':
+      return <LuaIcon />;
+    case 'scala':
+      return <ScalaIcon />;
+    case 'gradle':
+      return <GradleIcon />;
+    case 'graphql':
+    case 'gql':
+      return <GraphqlIcon />;
+    case 'prisma':
+      return <PrismaIcon />;
+    case 'proto':
+      return <ProtoIcon />;
     default:
-      if (BADGES[ext]) return <BadgeIcon text={BADGES[ext][0]} color={BADGES[ext][1]} />;
       return <DefaultFileIcon />;
   }
 }
