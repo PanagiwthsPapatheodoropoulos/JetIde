@@ -2,15 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { IDEProvider, useIDE } from './context/IDEContext';
 import { MainToolbar } from './components/toolbar/MainToolbar';
 import { ToolWindowStripe } from './components/toolwindows/ToolWindowStripe';
+import { RightToolWindowStripe } from './components/toolwindows/RightToolWindowStripe';
 import { ProjectTree } from './components/toolwindows/project/ProjectTree';
-import { CommitWindow } from './components/toolwindows/commit/CommitWindow';
-import { StructureWindow } from './components/toolwindows/structure/StructureWindow';
-import { BookmarksWindow } from './components/toolwindows/bookmarks/BookmarksWindow';
-import { BuildToolsWindow } from './components/toolwindows/buildtools/BuildToolsWindow';
-import { ExtensionsWindow } from './components/toolwindows/extensions/ExtensionsWindow';
-import { TodoWindow } from './components/toolwindows/todo/TodoWindow';
 import { EditorTabs } from './components/editor/EditorTabs';
-import { MonacoEditor } from './components/editor/MonacoEditor';
 import { BottomToolWindow } from './components/bottombar/BottomToolWindow';
 import { StatusBar } from './components/statusbar/StatusBar';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
@@ -19,11 +13,23 @@ import { FirstRunCheck } from './components/modals/FirstRunCheck';
 import { GitPromptDialog } from './components/modals/GitPromptDialog';
 import { OpenFolderModal } from './components/modals/OpenFolderModal';
 import { tabStore } from './store/tabStore';
-import { DiffViewerModal } from './components/editor/DiffViewerModal';
-import { TextDiffModal, CompareRequest } from './components/editor/TextDiffModal';
+import type { CompareRequest } from './components/editor/TextDiffModal';
 import { lazyWithRetry } from './app/lazyWithRetry';
-import { useLeftDrawerResize } from './app/useLeftDrawerResize';
+import { useLeftDrawerResize, useRightDrawerResize } from './app/useLeftDrawerResize';
 import { useAppShortcuts } from './app/useAppShortcuts';
+import { isNative, native } from './utils/native';
+
+const AiChatView = lazyWithRetry(() => import('./components/bottombar/AiChatView').then((m) => ({ default: m.AiChatView })));
+
+const CommitWindow = lazyWithRetry(() => import('./components/toolwindows/commit/CommitWindow').then((m) => ({ default: m.CommitWindow })));
+const StructureWindow = lazyWithRetry(() => import('./components/toolwindows/structure/StructureWindow').then((m) => ({ default: m.StructureWindow })));
+const BookmarksWindow = lazyWithRetry(() => import('./components/toolwindows/bookmarks/BookmarksWindow').then((m) => ({ default: m.BookmarksWindow })));
+const BuildToolsWindow = lazyWithRetry(() => import('./components/toolwindows/buildtools/BuildToolsWindow').then((m) => ({ default: m.BuildToolsWindow })));
+const ExtensionsWindow = lazyWithRetry(() => import('./components/toolwindows/extensions/ExtensionsWindow').then((m) => ({ default: m.ExtensionsWindow })));
+const TodoWindow = lazyWithRetry(() => import('./components/toolwindows/todo/TodoWindow').then((m) => ({ default: m.TodoWindow })));
+const MonacoEditor = lazyWithRetry(() => import('./monacoSetup').then(() => import('./components/editor/MonacoEditor')).then((m) => ({ default: m.MonacoEditor })));
+const DiffViewerModal = lazyWithRetry(() => import('./components/editor/DiffViewerModal').then((m) => ({ default: m.DiffViewerModal })));
+const TextDiffModal = lazyWithRetry(() => import('./components/editor/TextDiffModal').then((m) => ({ default: m.TextDiffModal })));
 
 const SearchEverywhereModal = lazyWithRetry(() => import('./components/search/SearchEverywhereModal').then((m) => ({ default: m.SearchEverywhereModal })));
 const FindInFilesModal = lazyWithRetry(() => import('./components/search/FindInFilesModal').then((m) => ({ default: m.FindInFilesModal })));
@@ -41,6 +47,9 @@ const IDEShell: React.FC = () => {
     setBottomWindowOpen,
     activeBottomTab,
     setActiveBottomTab,
+    activeRightToolWindow,
+    setActiveRightToolWindow,
+    toggleRightToolWindow,
     searchEverywhereOpen,
     setSearchEverywhereOpen,
     executeRun,
@@ -130,19 +139,18 @@ const IDEShell: React.FC = () => {
     return () => window.removeEventListener('jetide:open-push', open);
   }, []);
 
-  // Electron asks the renderer before closing a window: flush autosaves, confirm only if something is still unsaved
+  // Tauri shell asks the renderer before closing a window: flush autosaves, confirm only if something is still unsaved
   const closeCtx = React.useRef({ tabs, flushAutoSaves });
   closeCtx.current = { tabs, flushAutoSaves };
   useEffect(() => {
-    const api = (window as any).electronAPI;
-    if (!api?.onCloseRequest) return;
-    return api.onCloseRequest(async () => {
+    if (!isNative) return;
+    return native.onCloseRequest(async () => {
       await closeCtx.current.flushAutoSaves().catch(() => {});
       const dirty = closeCtx.current.tabs.filter((t) => !t.isReadOnly && tabStore.isModified(t.id));
       if (dirty.length && !window.confirm(
         `${dirty.length} file(s) have unsaved changes (${dirty.slice(0, 3).map((t) => t.name).join(', ')}${dirty.length > 3 ? ', …' : ''}).\n\nClose without saving?`
       )) return;
-      api.confirmClose();
+      native.confirmClose();
     });
   }, []);
 
@@ -152,6 +160,7 @@ const IDEShell: React.FC = () => {
   const [findInFilesScope, setFindInFilesScope] = useState<string | null>(null);
 
   const { leftDrawerWidth, startLeftResize } = useLeftDrawerResize();
+  const { rightDrawerWidth, startRightResize } = useRightDrawerResize();
 
   useEffect(() => {
     const handleOpenFindInFiles = (e: any) => {
@@ -201,6 +210,7 @@ const IDEShell: React.FC = () => {
     refreshGit,
     stopRun,
     openRollbackModal,
+    toggleRightToolWindow,
   });
 
   return (
@@ -220,13 +230,15 @@ const IDEShell: React.FC = () => {
             style={{ width: `${leftDrawerWidth}px` }}
           >
             <div className="w-full h-full overflow-hidden">
-              {activeToolWindow === 'project' && <ProjectTree />}
-              {activeToolWindow === 'commit' && <CommitWindow />}
-              {activeToolWindow === 'structure' && <StructureWindow />}
-              {activeToolWindow === 'bookmarks' && <BookmarksWindow />}
-              {activeToolWindow === 'buildtools' && <BuildToolsWindow />}
-              {activeToolWindow === 'extensions' && <ExtensionsWindow />}
-              {activeToolWindow === 'todo' && <TodoWindow />}
+              <React.Suspense fallback={null}>
+                {activeToolWindow === 'project' && <ProjectTree />}
+                {activeToolWindow === 'commit' && <CommitWindow />}
+                {activeToolWindow === 'structure' && <StructureWindow />}
+                {activeToolWindow === 'bookmarks' && <BookmarksWindow />}
+                {activeToolWindow === 'buildtools' && <BuildToolsWindow />}
+                {activeToolWindow === 'extensions' && <ExtensionsWindow />}
+                {activeToolWindow === 'todo' && <TodoWindow />}
+              </React.Suspense>
             </div>
 
             {/* Vertical Drag Resizer Handle */}
@@ -246,7 +258,9 @@ const IDEShell: React.FC = () => {
           {/* Monaco Editor Container */}
           <div className="flex-1 overflow-hidden relative">
             <ErrorBoundary>
-              <MonacoEditor />
+              <React.Suspense fallback={<div className="w-full h-full bg-jb-bg" />}>
+                <MonacoEditor />
+              </React.Suspense>
             </ErrorBoundary>
           </div>
 
@@ -255,6 +269,30 @@ const IDEShell: React.FC = () => {
             <BottomToolWindow />
           </ErrorBoundary>
         </div>
+
+        {/* Right AI Assistant Drawer with Left-Edge Resizer */}
+        {activeRightToolWindow === 'ai' && (
+          <div
+            className="relative flex shrink-0 h-full overflow-hidden border-l border-jb-border"
+            style={{ width: `${rightDrawerWidth}px` }}
+          >
+            <div
+              onMouseDown={startRightResize}
+              className="absolute top-0 left-0 w-1.5 h-full cursor-col-resize hover:bg-jb-blue/80 active:bg-jb-blue z-40 transition-colors shrink-0 select-none"
+              title="Drag to resize AI panel"
+            />
+            <div className="w-full h-full overflow-hidden">
+              <ErrorBoundary>
+                <React.Suspense fallback={<div className="w-full h-full bg-jb-bg" />}>
+                  <AiChatView isRightPanel onCollapse={() => setActiveRightToolWindow('none')} />
+                </React.Suspense>
+              </ErrorBoundary>
+            </div>
+          </div>
+        )}
+
+        {/* Right Tool Window Stripe */}
+        <RightToolWindowStripe />
       </div>
 
       {/* 3. BOTTOM STATUS BAR */}
@@ -263,11 +301,11 @@ const IDEShell: React.FC = () => {
       <FirstRunCheck />
       <GitPromptDialog />
       {openFolderOpen && <OpenFolderModal isOpen mode={openFolderMode} onClose={() => setOpenFolderOpen(false)} />}
-      {diffReq && <DiffViewerModal isOpen onClose={() => setDiffReq(null)} filePath={diffReq.file} refName={diffReq.ref || 'HEAD'} />}
-      {compareReq && <TextDiffModal isOpen onClose={() => setCompareReq(null)} request={compareReq} />}
 
       {/* 4. SEARCH EVERYWHERE MODAL (Double-Shift) */}
       <React.Suspense fallback={null}>
+        {diffReq && <DiffViewerModal isOpen onClose={() => setDiffReq(null)} filePath={diffReq.file} refName={diffReq.ref || 'HEAD'} />}
+        {compareReq && <TextDiffModal isOpen onClose={() => setCompareReq(null)} request={compareReq} />}
         {searchEverywhereOpen && <SearchEverywhereModal />}
 
         {pushOpen && (

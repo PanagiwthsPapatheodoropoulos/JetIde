@@ -4,7 +4,7 @@ import { Play, RefreshCw } from 'lucide-react';
 import { useIDE } from '../../context/IDEContext';
 import { postJson } from '../../utils/api';
 import { promptDialog } from '../../utils/dialogs';
-import { MONACO_THEME } from '../../theme/themeManager';
+import { MONACO_THEME, syncMonacoTheme } from '../../theme/themeManager';
 import {
   buildTableSql,
   Conn,
@@ -532,6 +532,7 @@ export const DatabaseView: React.FC = () => {
               language="sql"
               path={MODEL_PATH}
               theme={MONACO_THEME}
+              beforeMount={(m) => syncMonacoTheme(m)}
               value={sql}
               onChange={(val) => setSql(val || '')}
               onMount={handleEditorDidMount}

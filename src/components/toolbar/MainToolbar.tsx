@@ -27,7 +27,8 @@ import { DeviceSelectorPill } from './main/DeviceSelectorPill';
 import { UserProfileMenu } from './main/UserProfileMenu';
 
 const NO_DRAG = 'button, a, input, select, textarea, [role="button"], .app-region-no-drag';
-const isDragSurface = (t: EventTarget | null) => !(t as HTMLElement | null)?.closest?.(NO_DRAG);
+const isDragSurface = (e: React.MouseEvent<HTMLElement>) =>
+  e.currentTarget.contains(e.target as Node) && !(e.target as HTMLElement | null)?.closest?.(NO_DRAG);
 
 export const MainToolbar: React.FC = () => {
   useKeymapVersion();
@@ -242,15 +243,16 @@ export const MainToolbar: React.FC = () => {
   };
 
   return (
+    <>
     <header
-      className="h-10 bg-jb-titlebar text-jb-titlebarText border-b border-jb-titlebarBorder flex items-center justify-between pl-3.5 pr-2.5 text-[13px] select-none shrink-0 z-40 relative app-region-drag"
+      className="h-10 bg-jb-titlebar text-jb-titlebarText border-b border-jb-titlebarBorder flex items-center justify-between pl-3.5 pr-0 text-[13px] select-none shrink-0 z-40 relative app-region-drag"
       style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
       onMouseDown={(e) => {
         // Tauri has no CSS app-region: start a native drag (a double click is left to onDoubleClick)
-        if (isNative && e.button === 0 && e.detail === 1 && isDragSurface(e.target)) native.startDrag();
+        if (isNative && e.button === 0 && e.detail === 1 && isDragSurface(e)) native.startDrag();
       }}
       onDoubleClick={(e) => {
-        if (isDragSurface(e.target)) handleWindowControl('maximize');
+        if (isDragSurface(e)) handleWindowControl('maximize');
       }}
     >
       {/* LEFT SECTION */}
@@ -277,9 +279,9 @@ export const MainToolbar: React.FC = () => {
         <div ref={projectContainerRef} className="relative">
           <button
             onClick={() => setProjectMenuOpen(!projectMenuOpen)}
-            className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-jb-sidebar hover:bg-jb-hover border border-jb-border text-white text-[12px] font-medium transition-colors"
+            className="jb-pill flex items-center gap-2 px-2.5 py-1 hover:bg-jb-hover hover:border-jb-borderLight text-white text-[12px] font-medium transition-colors"
           >
-            <span className="w-4 h-4 rounded bg-[#E65100] text-white flex items-center justify-center text-[10px] font-bold shrink-0">
+            <span className="w-4 h-4 rounded bg-gradient-to-br from-[#F97316] to-[#C2410C] text-white flex items-center justify-center text-[10px] font-bold shrink-0 shadow-sm">
               {projectInitial}
             </span>
             <span className="max-w-[130px] truncate">{projectName}</span>
@@ -298,7 +300,7 @@ export const MainToolbar: React.FC = () => {
             <div className="relative">
               <button
                 onClick={() => setBranchPopupOpen(!branchPopupOpen)}
-                className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-jb-sidebar hover:bg-jb-hover border border-jb-border text-jb-text text-[12px] transition-colors"
+                className="jb-pill flex items-center gap-2 px-2.5 py-1 hover:bg-jb-hover hover:border-jb-borderLight text-jb-text text-[12px] transition-colors"
                 title="Git Branches"
               >
                 <GitBranchIcon className="w-3.5 h-3.5 text-jb-textMuted shrink-0" />
@@ -310,10 +312,10 @@ export const MainToolbar: React.FC = () => {
             </div>
 
             {/* Git Action Arrows */}
-            <div className="flex items-center gap-1 bg-jb-sidebar border border-jb-border rounded-md px-1.5 py-0.5">
+            <div className="jb-pill flex items-center gap-0.5 px-1 py-0.5">
               <button
                 onClick={pull}
-                className="p-1 rounded hover:bg-jb-hover transition-colors flex items-center gap-0.5"
+                className="p-1 rounded hover:bg-jb-hover transition-colors flex items-center gap-1 tabular-nums"
                 title={tip(`Update Project / Pull${gitStatus?.behind ? ` (${gitStatus.behind} incoming)` : ''}`, 'pull')}
               >
                 <GitPullArrowIcon className="w-3.5 h-3.5" />
@@ -322,7 +324,7 @@ export const MainToolbar: React.FC = () => {
 
               <button
                 onClick={push}
-                className="p-1 rounded hover:bg-jb-hover transition-colors flex items-center gap-0.5"
+                className="p-1 rounded hover:bg-jb-hover transition-colors flex items-center gap-1 tabular-nums"
                 title={tip(`Push Commits${gitStatus?.ahead ? ` (${gitStatus.ahead} outgoing)` : ''}`, 'push')}
               >
                 <GitPushArrowIcon className="w-3.5 h-3.5" />
@@ -359,7 +361,7 @@ export const MainToolbar: React.FC = () => {
       </div>
 
       {/* RIGHT SECTION: RUN CONFIGS, DEBUG, SEARCH, SETTINGS, WINDOW CONTROLS */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="h-full flex items-center gap-1.5 shrink-0">
         <DeviceSelectorPill />
         <RunDebugControlPill
           activeConfigName={activeConfigName}
@@ -418,34 +420,35 @@ export const MainToolbar: React.FC = () => {
 
         {/* Window Controls */}
         <div
-          className="flex items-center ml-2 border-l border-jb-border pl-1 app-region-no-drag"
+          className="h-full flex items-center ml-1.5 border-l border-jb-border app-region-no-drag"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
           <button
             onClick={() => handleWindowControl('minimize')}
-            className="w-7 h-7 flex items-center justify-center hover:bg-jb-hover text-jb-textDim hover:text-white"
+            className="w-[46px] h-full flex items-center justify-center hover:bg-jb-hover text-jb-textMuted hover:text-white transition-colors"
             title="Minimize"
           >
-            <Minus className="w-3 h-3" />
+            <Minus className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => handleWindowControl('maximize')}
-            className="w-7 h-7 flex items-center justify-center hover:bg-jb-hover text-jb-textDim hover:text-white"
+            className="w-[46px] h-full flex items-center justify-center hover:bg-jb-hover text-jb-textMuted hover:text-white transition-colors"
             title="Maximize / Toggle Fullscreen"
           >
-            <Square className="w-2.5 h-2.5" />
+            <Square className="w-3 h-3" />
           </button>
           <button
             onClick={() => handleWindowControl('close')}
-            className="w-7 h-7 flex items-center justify-center hover:bg-red-600 text-jb-textDim hover:text-white"
+            className="w-[46px] h-full flex items-center justify-center hover:bg-[#c42b1c] active:bg-[#b22719] text-jb-textMuted hover:text-white transition-colors"
             title="Close"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       </div>
+    </header>
 
-      {/* MODALS */}
+      {/* MODALS (outside <header> so portal synthetic events never bubble into titlebar drag/maximize) */}
       <RunConfigModal
         isOpen={runConfigModalOpen}
         onClose={() => setRunConfigModalOpen(false)}
@@ -460,6 +463,6 @@ export const MainToolbar: React.FC = () => {
         }}
         initialSection={settingsSection}
       />
-    </header>
+    </>
   );
 };

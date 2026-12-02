@@ -62,19 +62,42 @@ export const TerminalView: React.FC = () => {
       return;
     }
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNext = (ms: number) => {
+      if (!alive) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(checkDc, ms);
+    };
     const checkDc = () => {
-      if (document.hidden) return;                       // no docker inspect every 8 s for a backgrounded window
+      if (!alive || document.hidden) return;
       fetch(`/api/devcontainer/status?path=${encodeURIComponent(workspacePath)}`)
         .then((r) => r.json())
         .then((d) => {
-          if (alive && d?.running) setDevContainerRunning(d.name || 'running');
-          else if (alive) setDevContainerRunning(null);
+          if (!alive) return;
+          if (d && d.available === false) {
+            setDevContainerRunning(null);
+            return; // Stop polling when no devcontainer config or Docker CLI is available
+          }
+          if (d?.running) {
+            setDevContainerRunning(d.name || 'running');
+            scheduleNext(6_000);
+          } else {
+            setDevContainerRunning(null);
+            scheduleNext(d?.building ? 6_000 : 20_000);
+          }
         })
-        .catch(() => {});
+        .catch(() => scheduleNext(20_000));
     };
+    const onVis = () => {
+      if (!document.hidden && alive) checkDc();
+    };
+    document.addEventListener('visibilitychange', onVis);
     checkDc();
-    const interval = setInterval(checkDc, 8000);
-    return () => { alive = false; clearInterval(interval); };
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [workspacePath]);
 
   const [shellMenuOpen, setShellMenuOpen] = useState<boolean>(false);

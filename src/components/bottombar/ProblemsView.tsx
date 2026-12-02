@@ -42,29 +42,53 @@ export const ProblemsView: React.FC = () => {
   // Diagnostics subscription
   useEffect(() => subscribeDiagnostics(() => setMarkerRevision((r) => (r + 1) % 1000000)), []);
 
-  // Debounced build output parsing so massive terminal streams never stutter the problems tree
+  // Incremental build output parsing with 3-line overlap so large compiler streams don't re-parse from line 0
+  const parsedUpToRef = useRef<{ outputRef: unknown; len: number; baseDir: string; problems: DiagnosticProblem[] }>({
+    outputRef: null,
+    len: 0,
+    baseDir: '',
+    problems: [],
+  });
+
   useEffect(() => {
     if (!runState.output || runState.output.length === 0) {
+      parsedUpToRef.current = { outputRef: null, len: 0, baseDir: '', problems: [] };
       setBuildProblems([]);
       return;
     }
     const timer = setTimeout(() => {
-      const rawText = runState.output.map((o: any) => (typeof o === 'string' ? o : o.text || '')).join('\n');
+      const outArr = runState.output;
       const baseDir = runState.config?.cwd || workspacePath || (activeTab?.path ? activeTab.path.replace(/[/\\][^/\\]+$/, '') : '');
-      const parsed = parseCompilerOutput(rawText, baseDir);
-      setBuildProblems(
-        parsed.map((bp) => ({
-          id: bp.id,
-          message: bp.message,
-          severity: bp.severity,
-          fileName: bp.fileName,
-          filePath: bp.filePath,
-          line: bp.line,
-          col: bp.col,
-          source: bp.source,
-        }))
-      );
-    }, 500);
+      const prev = parsedUpToRef.current;
+      const canIncremental = prev.baseDir === baseDir && outArr.length >= prev.len && prev.len > 0;
+      const startIdx = canIncremental ? Math.max(0, prev.len - 3) : 0;
+      const sliceText = outArr.slice(startIdx).map((o: any) => (typeof o === 'string' ? o : o.text || '')).join('\n');
+      const parsed = parseCompilerOutput(sliceText, baseDir).map((bp) => ({
+        id: bp.id,
+        message: bp.message,
+        severity: bp.severity,
+        fileName: bp.fileName,
+        filePath: bp.filePath,
+        line: bp.line,
+        col: bp.col,
+        source: bp.source,
+      }));
+      let merged: DiagnosticProblem[];
+      if (canIncremental) {
+        const seen = new Set(prev.problems.map((p) => `${p.filePath || ''}:${p.line}:${p.col || 0}:${p.message}`));
+        const added = parsed.filter((p) => {
+          const k = `${p.filePath || ''}:${p.line}:${p.col || 0}:${p.message}`;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+        merged = added.length ? [...prev.problems, ...added] : prev.problems;
+      } else {
+        merged = parsed;
+      }
+      parsedUpToRef.current = { outputRef: outArr, len: outArr.length, baseDir, problems: merged };
+      setBuildProblems(merged);
+    }, 300);
     return () => clearTimeout(timer);
   }, [runState.output, runState.config?.cwd, workspacePath, activeTab?.path]);
 

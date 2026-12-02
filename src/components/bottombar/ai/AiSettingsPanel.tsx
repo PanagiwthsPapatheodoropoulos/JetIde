@@ -10,6 +10,7 @@ interface AiSettingsPanelProps {
   setInline: (v: boolean) => void;
   onApplyPreset: (p: Preset) => void;
   onSave: () => void;
+  onClearKey?: () => void;
 }
 
 export const AiSettingsPanel: React.FC<AiSettingsPanelProps> = ({
@@ -20,6 +21,7 @@ export const AiSettingsPanel: React.FC<AiSettingsPanelProps> = ({
   setInline,
   onApplyPreset,
   onSave,
+  onClearKey,
 }) => (
   <div className="p-3 border-b border-jb-border/70 space-y-2 text-[12px] bg-jb-panel shrink-0 max-h-[300px] overflow-y-auto">
     <div className="flex flex-wrap items-center gap-1.5 pb-1">
@@ -66,6 +68,16 @@ export const AiSettingsPanel: React.FC<AiSettingsPanelProps> = ({
     </div>
 
     <div className="grid grid-cols-1 gap-2">
+      <label className="flex flex-col gap-0.5 text-jb-textDim">
+        Base URL (OpenAI-compatible endpoint)
+        <input
+          value={cfg.baseUrl}
+          onChange={(e) => setCfg({ ...cfg, baseUrl: e.target.value })}
+          placeholder="https://generativelanguage.googleapis.com/v1beta/openai"
+          className="bg-jb-bg border border-jb-border rounded px-2 py-1 text-white outline-none placeholder:text-jb-textDim/50"
+        />
+      </label>
+
       <label className="flex flex-col gap-0.5 text-jb-textDim">
         Model
         <input
@@ -116,12 +128,24 @@ export const AiSettingsPanel: React.FC<AiSettingsPanelProps> = ({
         />
         Inline code completion while typing
       </label>
-      <button
-        onClick={onSave}
-        className="px-3 py-1 rounded bg-jb-blue text-white font-medium hover:bg-jb-blue/90"
-      >
-        Save
-      </button>
+      <div className="flex items-center gap-1.5">
+        {cfg.hasKey && onClearKey && (
+          <button
+            type="button"
+            onClick={onClearKey}
+            className="px-2 py-1 rounded border border-jb-border bg-jb-bg text-jb-textMuted hover:text-white hover:bg-jb-hover"
+            title="Remove saved API key from ~/.jetide/ai.json"
+          >
+            Clear Key
+          </button>
+        )}
+        <button
+          onClick={onSave}
+          className="px-3 py-1 rounded bg-jb-blue text-white font-medium hover:bg-jb-blue/90"
+        >
+          Save
+        </button>
+      </div>
     </div>
   </div>
 );

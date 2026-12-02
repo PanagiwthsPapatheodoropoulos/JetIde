@@ -12,10 +12,25 @@ import {
   useTerminalFont,
 } from './terminalUtils';
 
-const SEARCH_DECO = {
-  matchBackground: '#515c6a', matchBorder: '#515c6a', matchOverviewRuler: '#d18616',
-  activeMatchBackground: '#a8ac94', activeMatchBorder: '#e2b93d', activeMatchColorOverviewRuler: '#a8ac94',
-};
+function cssHex(varName: string, fallback: string): string {
+  try {
+    const raw = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+    const parts = raw.split(/\s+/).map(Number);
+    if (parts.length >= 3 && parts.every((n) => !Number.isNaN(n))) {
+      return '#' + parts.slice(0, 3).map((n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')).join('');
+    }
+  } catch {}
+  return fallback;
+}
+
+const getSearchDeco = () => ({
+  matchBackground: cssHex('--jb-hover', '#515c6a'),
+  matchBorder: cssHex('--jb-border', '#515c6a'),
+  matchOverviewRuler: cssHex('--jb-amber', '#d18616'),
+  activeMatchBackground: cssHex('--jb-blue', '#a8ac94'),
+  activeMatchBorder: cssHex('--jb-amber', '#e2b93d'),
+  activeMatchColorOverviewRuler: cssHex('--jb-blue', '#a8ac94'),
+});
 
 /** VS Code style find widget: search is scoped to THIS terminal's buffer only. */
 const TerminalSearchBar: React.FC<{ search: React.MutableRefObject<SearchAddon | null>; tick: number; onClose: () => void }> = ({ search, tick, onClose }) => {
@@ -27,7 +42,7 @@ const TerminalSearchBar: React.FC<{ search: React.MutableRefObject<SearchAddon |
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); input.current?.select(); }, [tick]);
 
-  const opts = (incremental = false) => ({ caseSensitive: cs, regex: re, wholeWord: ww, incremental, decorations: SEARCH_DECO });
+  const opts = (incremental = false) => ({ caseSensitive: cs, regex: re, wholeWord: ww, incremental, decorations: getSearchDeco() });
   const find = (dir: 1 | -1, text = q, incremental = false) => {
     if (!text) { search.current?.clearDecorations(); setMiss(false); return; }
     const ok = dir === 1 ? search.current?.findNext(text, opts(incremental)) : search.current?.findPrevious(text, opts(incremental));

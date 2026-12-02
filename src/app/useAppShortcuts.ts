@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { ActiveBottomTab, ActiveToolWindow, TabItem } from '../types/ide';
+import { ActiveBottomTab, ActiveRightToolWindow, ActiveToolWindow, TabItem } from '../types/ide';
 import { navigateHistory } from '../store/navStore';
 import { handleKeymapEvent } from '../utils/keymap';
 import { debugClient } from '../utils/debugClient';
@@ -56,6 +56,7 @@ interface UseAppShortcutsParams {
   refreshGit: () => Promise<void>;
   stopRun: () => Promise<void>;
   openRollbackModal: (initialFiles?: string[]) => void;
+  toggleRightToolWindow: (tw: ActiveRightToolWindow) => void;
 }
 
 export function useAppShortcuts(p: UseAppShortcutsParams): void {
@@ -90,6 +91,7 @@ export function useAppShortcuts(p: UseAppShortcutsParams): void {
     refreshGit,
     stopRun,
     openRollbackModal,
+    toggleRightToolWindow,
   } = p;
 
   // Shortcuts forwarded by the editor (Monaco swallows Ctrl+K / Ctrl+Shift+K before the window sees them)
@@ -161,6 +163,7 @@ export function useAppShortcuts(p: UseAppShortcutsParams): void {
     toggleGit: () => toggleBottom('git'), toggleTerminal: () => toggleBottom('terminal'),
     commit: () => setActiveToolWindow('commit'), rollback: () => openRollbackModal(), push: () => { void push(); }, pull: () => { void pull(); },
     branches: fire('jetide:open-branches'), gitMenu: fire('jetide:open-git-menu'),
+    toggleAi: () => toggleRightToolWindow('ai'),
   };
   useEffect(() => {
     const on = (e: Event) => runRef.current[(e as CustomEvent).detail]?.();
@@ -218,6 +221,13 @@ export function useAppShortcuts(p: UseAppShortcutsParams): void {
       if ((e.ctrlKey || e.metaKey) && e.altKey && e.code === 'KeyS') {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('jetide:open-settings'));
+        return;
+      }
+
+      // Ctrl+\ (Toggle Right AI Assistant Panel)
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === 'Backslash') {
+        e.preventDefault();
+        toggleRightToolWindow('ai');
         return;
       }
 
@@ -475,6 +485,7 @@ export function useAppShortcuts(p: UseAppShortcutsParams): void {
     activeTab?.path,
     workspacePath,
     flushAutoSaves,
-    stopRun
+    stopRun,
+    toggleRightToolWindow,
   ]);
 }

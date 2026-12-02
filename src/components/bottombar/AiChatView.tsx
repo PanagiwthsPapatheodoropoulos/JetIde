@@ -253,6 +253,24 @@ export const AiChatView: React.FC<AiChatViewProps> = ({ isRightPanel, onCollapse
     }
   };
 
+  const clearKey = async () => {
+    try {
+      const res = await postJson<{ success: boolean; hasKey: boolean; keySource: string; foundKeys: any }>(
+        '/api/ai/config',
+        { apiKey: '', workspace: workspacePath }
+      );
+      setCfg((c) => ({
+        ...c,
+        apiKey: '',
+        hasKey: res.hasKey,
+        keySource: res.keySource || '',
+        foundKeys: res.foundKeys || c.foundKeys,
+      }));
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
   const applyPreset = (p: Preset) => {
     setCfg((c) => ({
       ...c,
@@ -522,7 +540,21 @@ export const AiChatView: React.FC<AiChatViewProps> = ({ isRightPanel, onCollapse
           setInline={setInline}
           onApplyPreset={applyPreset}
           onSave={saveCfg}
+          onClearKey={() => void clearKey()}
         />
+      )}
+
+      {!cfg.hasKey && !showCfg && !cfg.baseUrl?.includes('localhost') && !cfg.baseUrl?.includes('127.0.0.1') && (
+        <div className="px-3 py-2 bg-amber-950/35 border-b border-amber-700/40 flex items-center justify-between gap-2 text-[11.5px] text-amber-200 shrink-0">
+          <span>No API key configured. Add your own key to enable AI chat.</span>
+          <button
+            type="button"
+            onClick={() => setShowCfg(true)}
+            className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-medium shrink-0"
+          >
+            Add API Key
+          </button>
+        </div>
       )}
 
       {/* 4. CONTEXT SWITCHES BAR */}

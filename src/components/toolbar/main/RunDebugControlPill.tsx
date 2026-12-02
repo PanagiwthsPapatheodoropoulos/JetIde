@@ -24,20 +24,22 @@ export const RunDebugControlPill: React.FC<RunDebugControlPillProps> = ({
   onDebug,
   onStop,
 }) => (
-  <div className="flex items-center bg-jb-sidebar border border-jb-border rounded overflow-hidden">
+  <div className="jb-pill flex items-center overflow-hidden">
     <button
       onClick={onOpenRunConfigs}
-      className="flex items-center gap-1 px-2.5 py-1 hover:bg-jb-hover text-white text-[12px] font-medium"
+      className="flex items-center gap-1.5 px-2.5 py-1 hover:bg-jb-hover text-white text-[12px] font-medium"
       title={tip('Edit Configurations', 'editConfigurations')}
     >
       <span className="max-w-[130px] truncate">{activeConfigName}</span>
       <ChevronDownIcon className="w-2.5 h-2.5 text-jb-textDim" />
     </button>
 
+    <div className="w-px h-4 bg-jb-border" />
+
     {/* Big Green Run Play Triangle */}
     <button
       onClick={onRun}
-      className="p-1.5 hover:bg-jb-hover transition-colors border-l border-jb-border"
+      className="p-1.5 hover:bg-jb-hover transition-colors"
       title={tip('Run', 'run')}
     >
       <RunPlayIcon className="w-3.5 h-3.5" />

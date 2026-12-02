@@ -187,7 +187,7 @@ const BottomToolWindowImpl: React.FC = () => {
                 className={`h-full px-3 text-[12px] flex items-center gap-1.5 border-r border-jb-border transition-colors relative ${
                   isActive
                     ? 'bg-jb-bg text-white font-medium'
-                    : 'text-jb-textMuted hover:bg-[#323438] hover:text-jb-text'
+                    : 'text-jb-textMuted hover:bg-jb-hover hover:text-jb-text'
                 }`}
               >
                 {isActive && (
@@ -195,7 +195,7 @@ const BottomToolWindowImpl: React.FC = () => {
                 )}
                 <span>{tab.label}</span>
                 {tab.badge && (
-                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${tab.info ? 'bg-jb-blue/20 text-jb-blue' : 'bg-jb-red/20 text-jb-red'}`}>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums leading-none ${tab.info ? 'bg-jb-blue/20 text-jb-blue' : 'bg-jb-red/20 text-jb-red'}`}>
                     {tab.badge}
                   </span>
                 )}

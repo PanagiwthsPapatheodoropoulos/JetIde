@@ -41,7 +41,7 @@ const ToolWindowStripeImpl: React.FC = () => {
 
   const clickTool = (tw: ActiveToolWindow) => toggleToolWindow(tw);
   const clickBottom = (tab: ActiveBottomTab) => toggleBottomTab(tab);
-  const btn = (on: boolean) => `relative w-8 h-8 rounded flex items-center justify-center transition-colors ${on ? 'bg-jb-panel text-white' : 'text-jb-textMuted hover:text-white hover:bg-jb-hover'}`;
+  const btn = (on: boolean) => `relative w-8 h-8 rounded-md flex items-center justify-center transition-all ${on ? 'bg-jb-panel text-white ring-1 ring-inset ring-jb-borderLight/60 shadow-sm' : 'text-jb-textMuted hover:text-white hover:bg-jb-hover/80'}`;
 
   return (
     <>
