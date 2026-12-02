@@ -2,6 +2,7 @@ import * as monaco from 'monaco-editor';
 import { loader } from '@monaco-editor/react';
 import { registerExtraLanguages } from './utils/extraLanguages';
 import { registerEnhancedJavaSyntax } from './utils/languageSyntax';
+import { syncMonacoTheme } from './theme/themeManager';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
@@ -21,11 +22,12 @@ import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 };
 (window as any).monaco = monaco;        // ProblemsView / diagnostics read window.monaco
 loader.config({ monaco });
+syncMonacoTheme(monaco);                 // monacoSetup loads lazily after initTheme(), so define & apply the active theme now
 registerExtraLanguages(monaco);          // .vue / .svelte / .prisma (Monaco ships none of them)
 
 // Monaco's in-browser TS worker cannot see node_modules / @types/node, so it reports every `react` / `fs` import as missing.
 // Semantic diagnostics belong to the real typescript-language-server. Syntax checking is handed over only while that server runs.
-const tsApi: any = (monaco as any).typescript ?? (monaco.languages as any).typescript;
+const tsApi: any = (monaco.languages as any).typescript;
 const applyTsDiagnostics = (lspUp: boolean) => {
   if (!tsApi) return;
   for (const d of [tsApi.typescriptDefaults, tsApi.javascriptDefaults]) {

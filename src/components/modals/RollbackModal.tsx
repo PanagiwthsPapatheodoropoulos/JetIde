@@ -219,7 +219,7 @@ export const RollbackModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-[2px] z-[250] flex items-center justify-center p-4 font-sans select-none animate-fade-in"
+      className="fixed inset-0 jb-modal-backdrop z-[250] flex items-center justify-center p-4 font-sans select-none modal-overlay"
       onClick={closeRollbackModal}
       onKeyDown={handleKeyDown}
     >
@@ -228,7 +228,7 @@ export const RollbackModal: React.FC = () => {
         role="dialog"
         aria-modal="true"
         aria-label="Rollback Changes"
-        className="w-[520px] max-w-[94vw] bg-jb-panel border border-jb-border/90 rounded-lg shadow-2xl flex flex-col overflow-hidden text-jb-text text-[12.5px]"
+        className="w-[520px] max-w-[94vw] jb-modal-card modal-card flex flex-col overflow-hidden text-jb-text text-[12.5px]"
         onClick={(e) => e.stopPropagation()}
         tabIndex={0}
       >
@@ -326,19 +326,19 @@ export const RollbackModal: React.FC = () => {
         </div>
 
         {/* BOTTOM ACTION BUTTONS */}
-        <div className="px-3.5 py-2.5 border-t border-jb-border/80 bg-jb-sidebar/50 flex items-center justify-end gap-2.5 shrink-0 select-none">
+        <div className="px-3.5 py-2.5 border-t border-jb-border bg-jb-sidebar flex items-center justify-end gap-2 shrink-0 select-none">
+          <button
+            onClick={closeRollbackModal}
+            className="px-4 py-1.5 jb-btn-secondary text-[12px]"
+          >
+            Close
+          </button>
           <button
             onClick={handleRollback}
             disabled={selectedFiles.size === 0 || isLoading}
-            className="px-5 py-1.5 rounded bg-jb-blue hover:bg-blue-600 disabled:opacity-40 text-white font-medium text-[12px] shadow-sm transition-colors"
+            className="px-5 py-1.5 jb-btn-primary text-[12px]"
           >
             {isLoading ? 'Rolling back...' : 'Rollback'}
-          </button>
-          <button
-            onClick={closeRollbackModal}
-            className="px-4 py-1.5 rounded bg-jb-sidebar hover:bg-jb-hover border border-jb-border/70 text-jb-text text-[12px] transition-colors"
-          >
-            Close
           </button>
         </div>
       </div>

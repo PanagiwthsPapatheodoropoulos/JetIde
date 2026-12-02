@@ -620,13 +620,13 @@ export const OpenFolderModal: React.FC<{ isOpen: boolean; mode?: 'folder' | 'fil
             </button>
           </div>
           <div className="flex items-center gap-2">
-            <button onClick={onClose} className="rounded border border-jb-border bg-jb-bg px-4 py-1.5 hover:bg-jb-hover text-jb-text transition-colors">
+            <button onClick={onClose} className="jb-btn-secondary px-4 py-1.5 text-[12px]">
               Cancel
             </button>
             <button
               disabled={!targetPath || busy}
               onClick={() => void openTarget(targetPath, isSelectedDir)}
-              className="max-w-[280px] truncate rounded bg-jb-blue px-4 py-1.5 font-medium text-white hover:bg-blue-600 disabled:opacity-40 transition-colors shadow-sm"
+              className="max-w-[280px] truncate jb-btn-primary px-4 py-1.5 text-[12px]"
             >
               {isSelectedDir ? `Open Folder '${targetName}'` : `Open File '${targetName}'`}
             </button>

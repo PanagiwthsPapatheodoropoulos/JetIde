@@ -52,7 +52,14 @@ export const ThemeSettings: React.FC = () => {
       <h3 className="text-[14px] font-semibold text-white border-b border-jb-border pb-2">Theme & Appearance</h3>
       <div className="border border-jb-border rounded divide-y divide-jb-border/60 max-h-52 overflow-y-auto">
         {themes.map((t) => (
-          <div key={t.id} onClick={() => selectTheme(t.id)} className={`px-3 py-1.5 flex items-center gap-2 cursor-pointer text-[12.5px] ${t.id === current.id ? 'bg-jb-active text-white' : 'hover:bg-jb-hover'}`}>
+          <div
+            key={t.id}
+            role="button"
+            tabIndex={0}
+            onClick={() => selectTheme(t.id)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectTheme(t.id); } }}
+            className={`px-3 py-1.5 flex items-center gap-2 cursor-pointer text-[12.5px] ${t.id === current.id ? 'bg-jb-active text-white' : 'hover:bg-jb-hover'}`}
+          >
             <span className="w-4">{t.id === current.id && <Check className="w-3.5 h-3.5 text-jb-blue" />}</span>
             <Swatches t={t} />
             <span className="flex-1 truncate">{t.name}</span>

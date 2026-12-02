@@ -1,13 +1,8 @@
-import './monacoSetup';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
-import '@fontsource/inter/700.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
-import '@fontsource/jetbrains-mono/600.css';
-import '@fontsource/jetbrains-mono/700.css';
-import '@fontsource/jetbrains-mono/400-italic.css';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
@@ -30,5 +25,16 @@ async function boot() {
   installA11y();
   const { default: App } = await import('./App');   // evaluated AFTER hydration (keymap & co. read localStorage at import)
   ReactDOM.createRoot(document.getElementById('root')!).render(<App />);
+  const loadExtraFonts = () => {
+    void import('@fontsource/inter/700.css');
+    void import('@fontsource/jetbrains-mono/600.css');
+    void import('@fontsource/jetbrains-mono/700.css');
+    void import('@fontsource/jetbrains-mono/400-italic.css');
+  };
+  if (typeof (window as any).requestIdleCallback === 'function') {
+    (window as any).requestIdleCallback(loadExtraFonts, { timeout: 2000 });
+  } else {
+    setTimeout(loadExtraFonts, 1500);
+  }
 }
 void boot();

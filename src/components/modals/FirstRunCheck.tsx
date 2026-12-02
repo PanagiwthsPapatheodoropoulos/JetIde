@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { trapFocus } from '../../utils/a11y';
+import { postJson } from '../../utils/api';
 
 interface ToolStatus {
   id: string;
@@ -15,18 +16,22 @@ export const FirstRunCheck: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const modalRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  const runCheck = (force = false) => {
     const checked = localStorage.getItem('jetide_first_run_checked');
     const sessionWarned = sessionStorage.getItem('jetide_git_warned_session');
-    if (checked === '1' && sessionWarned === '1') return;
+    if (!force && checked === '1' && sessionWarned === '1') return;
 
+    setLoading(true);
+    if (force) setIsOpen(true);
     fetch('/api/env/check')
       .then((r) => r.json())
       .then((data) => {
         if (data.success && Array.isArray(data.tools)) {
           setTools(data.tools);
           const gitMissing = data.tools.some((t: ToolStatus) => t.id === 'git' && !t.ok);
-          if (gitMissing && sessionWarned !== '1') {
+          if (force) {
+            setIsOpen(true);
+          } else if (gitMissing && sessionWarned !== '1') {
             sessionStorage.setItem('jetide_git_warned_session', '1');
             setIsOpen(true);
           } else if (!checked) {
@@ -36,6 +41,13 @@ export const FirstRunCheck: React.FC = () => {
       })
       .catch(() => {})
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    runCheck(false);
+    const onEnvCheck = () => runCheck(true);
+    window.addEventListener('jetide:env-check', onEnvCheck);
+    return () => window.removeEventListener('jetide:env-check', onEnvCheck);
   }, []);
 
   useEffect(() => {
@@ -47,6 +59,24 @@ export const FirstRunCheck: React.FC = () => {
     localStorage.setItem('jetide_first_run_checked', '1');
     sessionStorage.setItem('jetide_git_warned_session', '1');
     setIsOpen(false);
+  };
+
+  const locateTool = async (id: string) => {
+    const settingKey = id === 'git' ? 'gitPath' : id === 'python' ? 'pythonPath' : id === 'java' ? 'javaPath' : '';
+    if (!settingKey) return;
+    try {
+      const endpoint = id === 'java' ? '/api/fs/pick-folder' : '/api/fs/pick-file';
+      const picked = await (await fetch(endpoint)).json();
+      if (!picked?.path) return;
+      try {
+        const cur = JSON.parse(localStorage.getItem('jetide_settings') || '{}');
+        cur[settingKey] = picked.path;
+        localStorage.setItem('jetide_settings', JSON.stringify(cur));
+        window.dispatchEvent(new Event('jetide:settings-changed'));
+      } catch {}
+      await postJson('/api/settings', { [settingKey]: picked.path });
+      runCheck(true);
+    } catch {}
   };
 
   if (!isOpen) return null;
@@ -93,8 +123,23 @@ export const FirstRunCheck: React.FC = () => {
                       <div className="text-[11px] text-jb-textDim">{t.need}</div>
                     </div>
                   </div>
-                  <div className="text-[11px] font-mono text-jb-textDim truncate max-w-[200px]">
-                    {t.ok ? (t.version || 'Detected') : <span className="text-amber-500/80">Not detected</span>}
+                  <div className="flex items-center gap-2 text-[11px] font-mono text-jb-textDim truncate max-w-[220px]">
+                    {t.ok ? (
+                      t.version || 'Detected'
+                    ) : (
+                      <>
+                        <span className="text-amber-500/80">Not detected</span>
+                        {(t.id === 'git' || t.id === 'python' || t.id === 'java') && (
+                          <button
+                            type="button"
+                            onClick={() => void locateTool(t.id)}
+                            className="px-2 py-0.5 font-sans text-[11px] jb-btn-secondary"
+                          >
+                            Locate…
+                          </button>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               ))
@@ -102,7 +147,14 @@ export const FirstRunCheck: React.FC = () => {
           </div>
         </div>
 
-        <div className="px-6 py-3.5 bg-jb-bg/30 border-t border-jb-border flex items-center justify-end gap-2">
+        <div className="px-6 py-3.5 bg-jb-bg/30 border-t border-jb-border flex items-center justify-between gap-2">
+          <button
+            onClick={() => runCheck(true)}
+            disabled={loading}
+            className="px-3 py-1.5 jb-btn-secondary text-xs disabled:opacity-50"
+          >
+            {loading ? 'Checking...' : 'Re-check'}
+          </button>
           <button
             onClick={handleDismiss}
             className="px-4 py-1.5 bg-jb-blue hover:bg-blue-600 text-white rounded text-xs font-medium transition-colors"

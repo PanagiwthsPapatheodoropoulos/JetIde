@@ -285,7 +285,7 @@ export const StatusBar: React.FC = () => {
             <span className="hover:text-white cursor-pointer" title="Indentation">{indent}</span>
             <span
               onClick={handleGoToLine}
-              className="hover:text-white cursor-pointer font-mono"
+              className="hover:text-white cursor-pointer font-mono tabular-nums"
               title="Go to line (Ctrl+G)"
             >
               Ln {cursorPosition.line}, Col {cursorPosition.col}
@@ -319,7 +319,7 @@ export const StatusBar: React.FC = () => {
           </div>
 
           {lspMenuOpen && (
-            <div className="absolute bottom-6 right-0 w-80 bg-jb-menu border border-jb-border/80 shadow-2xl rounded py-2 px-3 z-[300] text-[12px]">
+            <div className="absolute bottom-6 right-0 w-80 jb-menu-panel py-2 px-3 z-[300] text-[12px]">
               <div className="flex items-center justify-between border-b border-jb-border/60 pb-1.5 mb-2">
                 <span className="font-semibold text-white">Language Servers (LSP)</span>
                 <button
@@ -383,7 +383,7 @@ export const StatusBar: React.FC = () => {
             {notifications.length > 0 && <span className="absolute -top-1 -right-1 w-1.5 h-1.5 rounded-full bg-jb-blue" />}
           </button>
           {notifOpen && (
-            <div className="absolute bottom-6 right-0 w-80 max-h-72 overflow-y-auto bg-jb-menu border border-jb-border/80 shadow-2xl rounded py-1 z-[300] text-[12px]">
+            <div className="absolute bottom-6 right-0 w-80 max-h-72 overflow-y-auto jb-menu-panel py-1 z-[300] text-[12px]">
               <div className="flex items-center justify-between px-3 py-1 border-b border-jb-border/60">
                 <span className="font-semibold text-white">Notifications</span>
                 <button onClick={clearNotifications} className="text-jb-textDim hover:text-white text-[11px]">Clear</button>

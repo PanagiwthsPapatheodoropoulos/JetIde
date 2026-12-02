@@ -207,14 +207,14 @@ export const SearchEverywhereModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-14 z-[200] select-none font-sans"
+      className="fixed inset-0 jb-modal-backdrop flex items-start justify-center pt-14 z-[200] select-none font-sans"
       onClick={() => setSearchEverywhereOpen(false)}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Search Everywhere"
-        className="w-[640px] max-w-[92vw] bg-jb-panel border border-jb-border rounded-lg shadow-2xl overflow-hidden flex flex-col font-sans animate-fade-in"
+        className="w-[640px] max-w-[92vw] jb-modal-card modal-card overflow-hidden flex flex-col font-sans"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >

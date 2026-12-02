@@ -254,22 +254,40 @@ function completeTokens(base: Record<string, string>, own: Record<string, string
   return merged;
 }
 
-export function applyTheme(def: ThemeDef, persist = true): void {
+function normalizeTheme(def: ThemeDef): ThemeDef {
   const base = def.type === 'light' ? LIGHT : DARCULA;
-  const full: ThemeDef = { ...def, tokens: completeTokens(base.tokens, def.tokens), terminal: { ...base.terminal, ...def.terminal }, monaco: def.monaco ?? base.monaco };
+  return {
+    ...def,
+    tokens: completeTokens(base.tokens, def.tokens),
+    terminal: { ...base.terminal, ...def.terminal },
+    monaco: def.monaco ?? base.monaco,
+  };
+}
+
+/** Register and activate the current theme in Monaco (safe to call both before and after monaco loads). */
+export function syncMonacoTheme(monacoInstance: any = (window as any).monaco): void {
+  if (!monacoInstance?.editor) return;
+  const full = normalizeTheme(state.current);
+  monacoInstance.editor.defineTheme(MONACO_THEME, {
+    base: full.monaco.base,
+    inherit: true,
+    rules: (full.monaco.rules || []).map((r) => ({ ...r })),
+    colors: full.monaco.colors || {},
+  });
+  monacoInstance.editor.setTheme(MONACO_THEME);
+}
+
+export function applyTheme(def: ThemeDef, persist = true): void {
+  const full = normalizeTheme(def);
   const root = document.documentElement;
   for (const [k, v] of Object.entries(full.tokens)) root.style.setProperty(`--jb-${k}`, channels(v));
   root.dataset.themeType = full.type;
   root.style.colorScheme = full.type;
-  const monaco = (window as any).monaco;
-  if (monaco) {
-    monaco.editor.defineTheme(MONACO_THEME, { base: full.monaco.base, inherit: true, rules: full.monaco.rules.map((r) => ({ ...r })), colors: full.monaco.colors });
-    monaco.editor.setTheme(MONACO_THEME);
-  }
   if (persist) {
     try { localStorage.setItem('jetide_theme', full.id); localStorage.setItem('jetide_theme_def', JSON.stringify(full)); } catch {}
   }
   setState({ current: full });
+  syncMonacoTheme();
   window.dispatchEvent(new CustomEvent('jetide:theme-changed'));
 }
 
@@ -290,6 +308,7 @@ export async function refreshInstalled(): Promise<void> {
     const saved = localStorage.getItem('jetide_theme');
     const hit = allThemes().find((t) => t.id === saved);
     if (hit && JSON.stringify(hit) !== JSON.stringify(state.current)) applyTheme(hit, false);
+    else syncMonacoTheme();
   } catch {}
 }
 
@@ -297,9 +316,12 @@ export function initTheme(): void {
   let def: ThemeDef = CURSOR_DARK;
   try {
     const hasExplicit = localStorage.getItem('jetide_cursor_v1_set');
+    const savedId = localStorage.getItem('jetide_theme');
     const cached = JSON.parse(localStorage.getItem('jetide_theme_def') || 'null');
-    if (hasExplicit && cached?.id && cached.tokens) {
+    if (hasExplicit && cached?.id && cached.tokens && (!savedId || cached.id === savedId)) {
       def = cached;
+    } else if (hasExplicit && savedId) {
+      def = allThemes().find((t) => t.id === savedId) ?? CURSOR_DARK;
     } else {
       // Default to the requested Cursor Dark theme
       def = CURSOR_DARK;

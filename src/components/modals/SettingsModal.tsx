@@ -205,8 +205,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
   if (!isOpen) return null;
 
   return createPortal(
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[260] select-none text-[13px] font-sans">
-      <div className="w-[840px] h-[560px] bg-jb-panel border border-jb-border rounded-lg shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 jb-modal-backdrop flex items-center justify-center z-[260] select-none text-[13px] font-sans">
+      <div className="w-[840px] h-[560px] jb-modal-card modal-card flex flex-col overflow-hidden">
         {/* HEADER */}
         <div className="h-10 bg-jb-sidebar border-b border-jb-border px-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -292,13 +292,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
         <div className="h-12 bg-jb-sidebar border-t border-jb-border px-4 flex items-center justify-end gap-2">
           <button
             onClick={onClose}
-            className="px-4 py-1.5 bg-jb-bg hover:bg-jb-hover border border-jb-border text-jb-text rounded"
+            className="px-4 py-1.5 jb-btn-secondary"
           >
             Cancel
           </button>
           <button
             onClick={handleApply}
-            className="px-4 py-1.5 bg-jb-blue hover:bg-blue-600 text-white font-medium rounded"
+            className="px-4 py-1.5 jb-btn-primary"
           >
             Apply & Close
           </button>
